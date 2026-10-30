@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import io
 import math
+import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -25,6 +28,9 @@ CELESTRAK_GP_URL = "https://celestrak.org/NORAD/elements/gp.php"
 # CelesTrak only refreshes GP data every few hours and blocks clients that
 # re-download the same group too often, so cached files are reused for this long.
 DEFAULT_CACHE_MAX_AGE_S = 2 * 3600
+
+# CelesTrak asks automated clients to identify themselves.
+USER_AGENT = "orbsched/0.1 (+https://github.com/Uzayr-Ahmad7/space-scheduler)"
 
 # SGP4 is defined against the WGS72 gravity model, so synthetic elements use it too.
 WGS72_MU_KM3_S2 = 398600.8
@@ -87,7 +93,14 @@ def fetch_celestrak(
     *,
     _urlopen=urllib.request.urlopen,
 ) -> Path:
-    """Download a CelesTrak GP group as OMM CSV, reusing a recent cached copy."""
+    """Download a CelesTrak GP group as OMM CSV, reusing a recent cached copy.
+
+    If the download fails (CelesTrak answers 403 to clients that re-download
+    too often, or may simply be unreachable) and an older cached copy exists,
+    that copy is used with a warning.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", group):
+        raise ValueError(f"invalid CelesTrak group name {group!r}")
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     path = cache_dir / f"{group}.csv"
@@ -95,9 +108,21 @@ def fetch_celestrak(
         return path
 
     query = urllib.parse.urlencode({"GROUP": group, "FORMAT": "csv"})
-    with _urlopen(f"{CELESTRAK_GP_URL}?{query}", timeout=60) as resp:
-        body = resp.read()
-    text = body.decode("utf-8")
+    request = urllib.request.Request(
+        f"{CELESTRAK_GP_URL}?{query}", headers={"User-Agent": USER_AGENT}
+    )
+    try:
+        with _urlopen(request, timeout=60) as resp:
+            text = resp.read().decode("utf-8")
+    except (urllib.error.URLError, TimeoutError) as exc:
+        if not path.exists():
+            raise
+        age_h = (time.time() - path.stat().st_mtime) / 3600
+        warnings.warn(
+            f"CelesTrak download failed ({exc}); using cached {path} from {age_h:.1f} h ago",
+            stacklevel=2,
+        )
+        return path
     # CelesTrak answers HTTP 200 with a plain-text message for unknown groups.
     if not text.startswith("OBJECT_NAME"):
         raise ValueError(f"CelesTrak returned no data for group {group!r}: {text[:200]!r}")

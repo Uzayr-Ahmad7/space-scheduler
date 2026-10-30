@@ -15,8 +15,8 @@ from orbsched.propagate import OrbitTrack
 class Interval:
     """A run of consecutive True samples, as half-open sample indices ``[start, stop)``.
 
-    ``clipped_start``/``clipped_stop`` mark runs cut off by the edges of the
-    time window, whose true duration is unknown.
+    ``clipped_start``/``clipped_stop`` mark runs whose true duration is unknown:
+    cut off by the edges of the time window, or by samples with no valid data.
     """
 
     start: int
@@ -29,24 +29,37 @@ class Interval:
         return not (self.clipped_start or self.clipped_stop)
 
 
-def runs(mask: np.ndarray) -> list[Interval]:
-    """Find runs of True in a 1-D boolean array."""
+def runs(mask: np.ndarray, valid: np.ndarray | None = None) -> list[Interval]:
+    """Find runs of True in a 1-D boolean array.
+
+    With a ``valid`` mask, a run that borders an invalid sample (for example a
+    satellite whose SGP4 propagation starts failing mid-eclipse) is marked as
+    clipped on that side, since we can't tell when it really started or ended.
+    """
     mask = np.asarray(mask, dtype=bool)
     if mask.ndim != 1:
         raise ValueError("mask must be 1-D")
+    n = len(mask)
+    if valid is None:
+        valid = np.ones(n, dtype=bool)
+    valid = np.asarray(valid, dtype=bool)
+    if valid.shape != mask.shape:
+        raise ValueError("valid must have the same shape as mask")
     padded = np.concatenate(([False], mask, [False]))
     edges = np.flatnonzero(np.diff(padded.astype(np.int8)))
     starts, stops = edges[0::2], edges[1::2]
-    n = len(mask)
-    return [Interval(int(a), int(b), a == 0, b == n) for a, b in zip(starts, stops, strict=True)]
+    return [
+        Interval(int(a), int(b), a == 0 or not valid[a - 1], b == n or not valid[b])
+        for a, b in zip(starts, stops, strict=True)
+    ]
 
 
 def eclipse_summary(track: OrbitTrack) -> pd.DataFrame:
     """One row per satellite: time in shadow, number of eclipses and their durations.
 
     Durations are only as precise as the time step (an entry or exit can be off
-    by up to one step). Eclipses clipped by the window edges count towards the
-    fraction but not towards the min/mean/max durations.
+    by up to one step). Eclipses clipped by the window edges or by SGP4 errors
+    count towards the fraction but not towards the min/mean/max durations.
     """
     step_min = track.step_s / 60.0
     mid = len(track.t.tt) // 2
@@ -57,7 +70,8 @@ def eclipse_summary(track: OrbitTrack) -> pd.DataFrame:
     for i, name in enumerate(track.constellation.names):
         valid = track.valid[i]
         eclipsed = valid & ~track.sunlit[i]
-        complete = [iv for iv in runs(eclipsed) if iv.complete]
+        eclipses = runs(eclipsed, valid)
+        complete = [iv for iv in eclipses if iv.complete]
         durations = np.array([(iv.stop - iv.start) * step_min for iv in complete])
         rows.append(
             {
@@ -65,7 +79,7 @@ def eclipse_summary(track: OrbitTrack) -> pd.DataFrame:
                 "catalog_number": int(track.constellation.satrecs[i].satnum),
                 "valid_fraction": valid.mean(),
                 "eclipse_fraction": eclipsed.sum() / max(valid.sum(), 1),
-                "eclipses": len(runs(eclipsed)),
+                "eclipses": len(eclipses),
                 "min_eclipse_min": durations.min() if len(durations) else np.nan,
                 "mean_eclipse_min": durations.mean() if len(durations) else np.nan,
                 "max_eclipse_min": durations.max() if len(durations) else np.nan,

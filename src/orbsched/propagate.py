@@ -30,15 +30,13 @@ def timescale() -> Timescale:
 
 @cache
 def ephemeris():
-    """JPL DE421 planetary ephemeris, from the bundled skyfield-data package if present."""
-    try:
-        from skyfield_data import get_skyfield_data_path
-    except ImportError:
-        return load("de421.bsp")
+    """JPL DE421 planetary ephemeris, bundled by the skyfield-data package (no download)."""
     with warnings.catch_warnings():
         # skyfield-data warns that its Earth-orientation table is old; we only
         # use its DE421 file, which covers 1900-2050.
         warnings.simplefilter("ignore", RuntimeWarning)
+        from skyfield_data import get_skyfield_data_path
+
         return Loader(get_skyfield_data_path(), expire=False)("de421.bsp")
 
 

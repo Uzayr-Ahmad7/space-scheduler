@@ -64,3 +64,31 @@ def test_sunlit_fraction_over_time(walker_track):
     assert frac.shape == (walker_track.sunlit.shape[1],)
     assert np.all((frac >= 0) & (frac <= 1))
     assert frac.mean() == pytest.approx(walker_track.sunlit.mean())
+
+
+def test_runs_cut_short_by_invalid_samples_are_clipped():
+    mask = np.array([0, 1, 1, 0, 0, 1, 1, 0], dtype=bool)
+    valid = np.array([0, 1, 1, 1, 1, 1, 1, 0], dtype=bool)
+    found = runs(mask, valid)
+    assert [(r.clipped_start, r.clipped_stop) for r in found] == [(True, False), (False, True)]
+    assert not any(r.complete for r in found)
+
+
+def test_runs_rejects_mismatched_valid_mask():
+    with pytest.raises(ValueError):
+        runs(np.zeros(3, dtype=bool), np.ones(4, dtype=bool))
+
+
+@given(bool_arrays.flatmap(lambda m: st.tuples(st.just(m), arrays(bool, len(m)))))
+def test_complete_runs_border_valid_samples(mask_and_valid):
+    mask, valid = mask_and_valid
+    for r in runs(mask, valid):
+        if r.complete:
+            assert r.start > 0 and valid[r.start - 1]
+            assert r.stop < len(mask) and valid[r.stop]
+
+
+def test_eclipse_cut_short_by_decay_is_not_a_complete_eclipse(sample_track):
+    i = sample_track.constellation.names.index("SAMPLE-REENTRY")
+    eclipsed = sample_track.valid[i] & ~sample_track.sunlit[i]
+    assert all(not r.complete for r in runs(eclipsed, sample_track.valid[i]))

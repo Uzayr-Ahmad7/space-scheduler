@@ -1,4 +1,6 @@
 import io
+import urllib.error
+import urllib.request
 from datetime import UTC, datetime
 
 import numpy as np
@@ -57,15 +59,17 @@ def test_fetch_celestrak_downloads_then_uses_cache(tmp_path):
     calls = []
     body = (DATA / "starlink_sample.csv").read_bytes()
 
-    def fake_urlopen(url, timeout):
-        calls.append(url)
+    def fake_urlopen(request, timeout):
+        calls.append(request)
         return _FakeResponse(body)
 
     path = fetch_celestrak("starlink", tmp_path, _urlopen=fake_urlopen)
     again = fetch_celestrak("starlink", tmp_path, _urlopen=fake_urlopen)
     assert path == again == tmp_path / "starlink.csv"
     assert len(calls) == 1, "second call should hit the cache, not CelesTrak"
-    assert "GROUP=starlink" in calls[0] and "FORMAT=csv" in calls[0]
+    assert isinstance(calls[0], urllib.request.Request)
+    assert "GROUP=starlink" in calls[0].full_url and "FORMAT=csv" in calls[0].full_url
+    assert calls[0].get_header("User-agent").startswith("orbsched/")
     assert len(load_omm_csv(path)) == 5
 
 
@@ -73,8 +77,8 @@ def test_fetch_celestrak_refreshes_stale_cache(tmp_path):
     body = (DATA / "starlink_sample.csv").read_bytes()
     calls = []
 
-    def fake_urlopen(url, timeout):
-        calls.append(url)
+    def fake_urlopen(request, timeout):
+        calls.append(request)
         return _FakeResponse(body)
 
     fetch_celestrak("starlink", tmp_path, _urlopen=fake_urlopen)
@@ -83,12 +87,35 @@ def test_fetch_celestrak_refreshes_stale_cache(tmp_path):
 
 
 def test_fetch_celestrak_rejects_error_text(tmp_path):
-    def fake_urlopen(url, timeout):
+    def fake_urlopen(request, timeout):
         return _FakeResponse(b"Invalid query: GROUP=nope")
 
     with pytest.raises(ValueError, match="no data"):
         fetch_celestrak("nope", tmp_path, _urlopen=fake_urlopen)
     assert not (tmp_path / "nope.csv").exists()
+
+
+def _refused(request, timeout):
+    raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, None)
+
+
+def test_fetch_celestrak_falls_back_to_stale_cache(tmp_path):
+    cached = tmp_path / "starlink.csv"
+    cached.write_bytes((DATA / "starlink_sample.csv").read_bytes())
+    with pytest.warns(UserWarning, match="using cached"):
+        path = fetch_celestrak("starlink", tmp_path, max_age_s=0, _urlopen=_refused)
+    assert path == cached
+
+
+def test_fetch_celestrak_raises_without_cache(tmp_path):
+    with pytest.raises(urllib.error.HTTPError):
+        fetch_celestrak("starlink", tmp_path, _urlopen=_refused)
+
+
+@pytest.mark.parametrize("group", ["../etc", "a/b", "", "star link"])
+def test_fetch_celestrak_rejects_unsafe_group_names(tmp_path, group):
+    with pytest.raises(ValueError, match="invalid CelesTrak group"):
+        fetch_celestrak(group, tmp_path, _urlopen=_refused)
 
 
 @pytest.mark.network

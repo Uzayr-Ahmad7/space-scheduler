@@ -22,13 +22,14 @@ the Sun for a while after the ground below it has gone dark.*
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-# Real Starlink data from CelesTrak (cached for 2 hours, as CelesTrak asks)
+# Real Starlink data from CelesTrak (cached for 2 hours, as CelesTrak asks;
+# falls back to the cached copy if a download fails)
 orbsched orbits --source celestrak --group starlink
 
 # Offline: a synthetic Walker-delta shell shaped like Starlink shell 1
 orbsched orbits --source walker --walker 53:1584/72/17 --altitude 550
 
-pytest  # 56 tests, including Hypothesis property tests
+pytest  # unit, Hypothesis property and physics tests
 ```
 
 Each run writes `eclipse_summary.csv` (one row per satellite: time in

@@ -28,9 +28,30 @@ def _load(args: argparse.Namespace, start: datetime) -> Constellation:
         if not args.file:
             raise SystemExit("--file is required with --source file")
         return load_omm_csv(args.file)
-    inc, rest = args.walker.split(":")
-    total, planes, phasing = (int(x) for x in rest.split("/"))
-    return walker_delta(total, planes, phasing, float(inc), args.altitude, epoch=start)
+    inc, total, planes, phasing = args.walker
+    try:
+        return walker_delta(total, planes, phasing, inc, args.altitude, epoch=start)
+    except ValueError as exc:
+        raise SystemExit(f"--walker {inc:g}:{total}/{planes}/{phasing}: {exc}") from exc
+
+
+def _walker_pattern(text: str) -> tuple[float, int, int, int]:
+    """Parse Walker notation ``i:total/planes/phasing``, e.g. ``53:1584/72/17``."""
+    try:
+        inc, rest = text.split(":")
+        total, planes, phasing = (int(x) for x in rest.split("/"))
+        return float(inc), total, planes, phasing
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} must look like i:total/planes/phasing, e.g. 53:1584/72/17"
+        ) from None
+
+
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
 
 
 def _pick_tracks(track, n: int) -> list[int]:
@@ -50,7 +71,7 @@ def cmd_orbits(args: argparse.Namespace) -> int:
         else datetime.now(UTC).replace(second=0, microsecond=0)
     )
     constellation = _load(args, start)
-    if args.limit:
+    if args.limit is not None:
         constellation = constellation.subset(range(min(args.limit, len(constellation))))
     print(f"Loaded {len(constellation)} satellites")
 
@@ -72,11 +93,17 @@ def cmd_orbits(args: argparse.Namespace) -> int:
     out.mkdir(parents=True, exist_ok=True)
     summary = eclipse_summary(track)
     summary.to_csv(out / "eclipse_summary.csv", index=False, float_format="%.4f")
+    ok = summary[summary.valid_fraction == 1.0]
+    if ok.empty:
+        print(
+            "No satellite propagated cleanly over the whole window (all had SGP4 errors, "
+            f"usually decay or re-entry). Wrote {out / 'eclipse_summary.csv'} only."
+        )
+        return 1
     plotting.plot_ground_tracks(track, _pick_tracks(track, 3), out / "ground_tracks.png", hours=3)
     plotting.plot_sunlit_snapshot(track, out / "sunlit_snapshot.png")
     plotting.plot_eclipse_vs_beta(track, out / "eclipse_vs_beta.png")
 
-    ok = summary[summary.valid_fraction == 1.0]
     print(
         f"Mean time in eclipse: {100 * ok.eclipse_fraction.mean():.1f}% "
         f"(range {100 * ok.eclipse_fraction.min():.1f}-{100 * ok.eclipse_fraction.max():.1f}%)"
@@ -98,6 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--file", help="OMM CSV file for --source file")
     p.add_argument(
         "--walker",
+        type=_walker_pattern,
         default="53:1584/72/17",
         help="Walker-delta shell i:total/planes/phasing (default: Starlink shell 1)",
     )
@@ -105,7 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--start", help="window start, ISO 8601 UTC (default: now)")
     p.add_argument("--hours", type=float, default=24.0)
     p.add_argument("--step", type=float, default=60.0, help="time step in seconds")
-    p.add_argument("--limit", type=int, help="only use the first N satellites")
+    p.add_argument("--limit", type=_positive_int, help="only use the first N satellites")
     p.add_argument("--cache-dir", default="data/cache")
     p.add_argument("--out", default="outputs/orbits")
     p.set_defaults(func=cmd_orbits)
