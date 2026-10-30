@@ -118,9 +118,9 @@ def fetch_celestrak(
     # mid-read; HTTPException covers truncated responses.
     except (OSError, http.client.HTTPException, UnicodeDecodeError) as exc:
         return _stale_cache_or_raise(path, f"download failed ({exc})", exc)
-    # CelesTrak answers HTTP 200 with a plain-text message for unknown groups,
-    # and with other plain-text notices (such as no new data since the last
-    # download), so anything that isn't CSV falls back to the cache if there is one.
+    # CelesTrak answers HTTP 200 with a plain-text message for unknown groups and
+    # may send other plain-text notices, so anything that isn't CSV falls back to
+    # the cache if there is one.
     if not text.startswith("OBJECT_NAME"):
         error = ValueError(f"CelesTrak returned no data for group {group!r}: {text[:200]!r}")
         return _stale_cache_or_raise(path, f"returned no data ({text[:200]!r})", error)
