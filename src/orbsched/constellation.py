@@ -6,11 +6,11 @@ osculating Keplerian elements, so only ever propagate them with SGP4.
 
 from __future__ import annotations
 
+import http.client
 import io
 import math
 import re
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 import warnings
@@ -114,21 +114,27 @@ def fetch_celestrak(
     try:
         with _urlopen(request, timeout=60) as resp:
             text = resp.read().decode("utf-8")
-    except (urllib.error.URLError, TimeoutError) as exc:
-        if not path.exists():
-            raise
-        age_h = (time.time() - path.stat().st_mtime) / 3600
-        warnings.warn(
-            f"CelesTrak download failed ({exc}); using cached {path} from {age_h:.1f} h ago",
-            stacklevel=2,
-        )
-        return path
-    # CelesTrak answers HTTP 200 with a plain-text message for unknown groups.
+    # OSError covers URLError/HTTPError, timeouts and connections dropped
+    # mid-read; HTTPException covers truncated responses.
+    except (OSError, http.client.HTTPException, UnicodeDecodeError) as exc:
+        return _stale_cache_or_raise(path, f"download failed ({exc})", exc)
+    # CelesTrak answers HTTP 200 with a plain-text message for unknown groups,
+    # and with other plain-text notices (such as no new data since the last
+    # download), so anything that isn't CSV falls back to the cache if there is one.
     if not text.startswith("OBJECT_NAME"):
-        raise ValueError(f"CelesTrak returned no data for group {group!r}: {text[:200]!r}")
+        error = ValueError(f"CelesTrak returned no data for group {group!r}: {text[:200]!r}")
+        return _stale_cache_or_raise(path, f"returned no data ({text[:200]!r})", error)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(text)
     tmp.replace(path)
+    return path
+
+
+def _stale_cache_or_raise(path: Path, problem: str, error: Exception) -> Path:
+    if not path.exists():
+        raise error
+    age_h = (time.time() - path.stat().st_mtime) / 3600
+    warnings.warn(f"CelesTrak {problem}; using cached {path} from {age_h:.1f} h ago", stacklevel=3)
     return path
 
 

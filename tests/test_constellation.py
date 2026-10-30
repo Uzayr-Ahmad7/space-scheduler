@@ -107,6 +107,33 @@ def test_fetch_celestrak_falls_back_to_stale_cache(tmp_path):
     assert path == cached
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [ConnectionResetError("reset by peer"), TimeoutError("timed out")],
+)
+def test_fetch_celestrak_falls_back_on_dropped_connection(tmp_path, failure):
+    cached = tmp_path / "starlink.csv"
+    cached.write_bytes((DATA / "starlink_sample.csv").read_bytes())
+
+    def drop(request, timeout):
+        raise failure
+
+    with pytest.warns(UserWarning, match="using cached"):
+        assert fetch_celestrak("starlink", tmp_path, max_age_s=0, _urlopen=drop) == cached
+
+
+def test_fetch_celestrak_falls_back_on_plain_text_notice(tmp_path):
+    cached = tmp_path / "starlink.csv"
+    cached.write_bytes((DATA / "starlink_sample.csv").read_bytes())
+
+    def notice(request, timeout):
+        return _FakeResponse(b"GP data has not updated since your last download")
+
+    with pytest.warns(UserWarning, match="returned no data"):
+        assert fetch_celestrak("starlink", tmp_path, max_age_s=0, _urlopen=notice) == cached
+    assert cached.read_bytes() == (DATA / "starlink_sample.csv").read_bytes()
+
+
 def test_fetch_celestrak_raises_without_cache(tmp_path):
     with pytest.raises(urllib.error.HTTPError):
         fetch_celestrak("starlink", tmp_path, _urlopen=_refused)
