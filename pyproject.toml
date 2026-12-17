@@ -12,6 +12,7 @@ license = { text = "MIT" }
 dependencies = [
     "certifi>=2024.2",
     "numpy>=1.26",
+    "scipy>=1.11",
     "pandas>=2.0",
     "matplotlib>=3.8",
     "sgp4>=2.23",

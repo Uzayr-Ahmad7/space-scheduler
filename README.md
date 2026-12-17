@@ -5,9 +5,11 @@ constellation, respecting power, thermal and communication-link constraints.
 It answers the question every orbital data center has to solve: which
 satellite runs which job, and when?
 
-**Status: milestone 1 of 6 (orbits) done.** The simulator propagates a real or
-synthetic constellation with SGP4 and works out when each satellite is in
-sunlight, which is the first input to any power model.
+**Status: milestones 1 and 2 of 6 (orbits, links) done.** The simulator
+propagates a real or synthetic constellation with SGP4, works out when each
+satellite is in sunlight (the first input to any power model), finds every
+ground-station pass, and builds the inter-satellite laser network over time,
+including each satellite's route and latency to the ground.
 
 ![Constellation snapshot](docs/img/sunlit_snapshot.png)
 
@@ -29,8 +31,28 @@ orbsched orbits --source celestrak --group starlink
 # Offline: a synthetic Walker-delta shell shaped like Starlink shell 1
 orbsched orbits --source walker --walker 53:1584/72/17 --altitude 550
 
+# Links: ground-station passes and the laser-link network
+orbsched links --source celestrak                     # 10 built-in ground stations
+orbsched links --source walker --stations satnogs     # SatNOGS volunteer stations
+orbsched links --source walker --stations my_sites.csv --min-elevation 10
+
 pytest  # unit, Hypothesis property and physics tests
 ```
+
+`orbsched links` writes `contacts.csv` (one row per pass: station, satellite,
+start, end, peak elevation, closest range), `contact_summary.csv` (per
+satellite: passes, contact minutes, longest wait for a station),
+`network_timeseries.csv` (per snapshot: laser links, connectivity, share of
+satellites with a route to the ground, latency) and two figures to
+`outputs/links/`. `--save-graph` also stores every snapshot's edges in
+`network.npz` for the scheduler milestones.
+
+![Link network](docs/img/network_map.png)
+
+*Starlink-like shell 1 with up to four laser links per satellite. Colour is the
+number of links on the shortest route to a ground station. The four
+high-latitude stations never see a 53° shell above a 25° mask, which is why
+real polar ground stations serve polar orbits.*
 
 Each run writes `eclipse_summary.csv` (one row per satellite: time in
 eclipse, number and length of eclipses, beta angle) and three figures to
@@ -51,6 +73,13 @@ tested against an independent source:
 | Ground-track latitude | Never exceeds the orbit inclination |
 | Eclipse interval extraction | Property tests on arbitrary boolean series |
 | CelesTrak loader | Caching and error handling, without touching the network |
+| Elevation angle | An explicit east-north-up rotation; 90° straight overhead, 0° on the horizon |
+| Overhead pass | Peak elevation near 90° and pass length within 0.6 min of the two-body prediction |
+| Coverage limit | A station at 78° N never sees a 53° orbit above a 25° mask |
+| Inter-satellite line of sight | The central-angle limit `2 arccos((R + h_graze) / r)`, for random positions (Hypothesis); symmetric |
+| Laser links | Never more than four per satellite, never beyond range, never through the atmosphere |
+| Routes to the ground | Each hop count is one more than the best neighbour's; no path is shorter than the straight line |
+| Vectorised pass finder | Matches the one-dimensional run finder on random masks (Hypothesis) |
 
 ![Eclipse fraction vs beta angle](docs/img/eclipse_vs_beta.png)
 
@@ -77,13 +106,27 @@ acceptable at this stage:
   Real constellations have orbit-raising and deorbiting satellites at other
   altitudes.
 
-See [docs/milestone-1-orbits.md](docs/milestone-1-orbits.md) for the
-orbital mechanics behind all of this.
+- **Links are geometry only.** A link exists when both ends can see each
+  other within the limits. There is no link budget (signal strength, data
+  rate), no antenna or laser slew limits and no acquisition time.
+- **Laser partners are re-chosen every snapshot** as the four nearest
+  mutually-chosen neighbours. Real constellations keep fixed partners (fore,
+  aft and the neighbouring planes) because re-pointing and re-acquiring a
+  laser link takes time. Choosing mutually caps each satellite at four links but leaves a
+  handful of small islands with no route to the ground (about 0.5% of a
+  10,000-satellite shell).
+- **The built-in stations are Earth-observation and science sites**, not
+  Starlink gateways, and SatNOGS stations are amateur receivers. Both give
+  realistic geography; neither could actually talk to Starlink.
+
+See [docs/milestone-1-orbits.md](docs/milestone-1-orbits.md) and
+[docs/milestone-2-links.md](docs/milestone-2-links.md) for the orbital
+mechanics behind all of this.
 
 ## Roadmap
 
 1. ~~**Orbits.** Load TLEs/OMM, propagate 24 h, sunlight and eclipse, ground tracks.~~
-2. **Links.** Ground-station contact windows and inter-satellite line of sight, as a time-varying network graph.
+2. ~~**Links.** Ground-station contact windows and inter-satellite line of sight, as a time-varying network graph.~~
 3. **Resources.** Battery, solar input and a simple thermal cap; available compute over time.
 4. **Scheduler v1.** Greedy baseline, then OR-Tools CP-SAT; compare throughput, energy and dropped jobs.
 5. **Dashboard.** 3D globe with satellites coloured by load, plus a job timeline.
@@ -97,7 +140,10 @@ src/orbsched/
   propagate.py      Vectorised SGP4 propagation of a whole constellation
   geometry.py       TEME/ITRS frames, WGS84 geodetic, shadow test, beta angle
   eclipse.py        Eclipse intervals and per-satellite statistics
+  stations.py       Built-in ground stations, CSV loader, SatNOGS download
+  links.py          Ground passes, laser links, network snapshots, routes to ground
   plotting.py       Ground tracks, sunlit snapshot, eclipse vs. beta
-  cli.py            `orbsched orbits ...`
+  plot_links.py     Link network map, network health over time
+  cli.py            `orbsched orbits ...`, `orbsched links ...`
 tests/              pytest + Hypothesis
 ```
