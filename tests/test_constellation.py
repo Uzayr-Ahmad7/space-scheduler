@@ -196,3 +196,28 @@ def test_walker_delta_requires_aware_epoch():
 def test_walker_delta_epoch(start):
     c = walker_delta(4, 2, 0, 53.0, 550.0, start.astimezone(UTC))
     assert c.epochs_jd == pytest.approx(2461342.5)
+
+
+def test_https_uses_certifi_bundle(monkeypatch):
+    import certifi
+
+    from orbsched import constellation
+
+    seen = {}
+
+    def fake_urlopen(request, timeout, context):
+        seen["context"] = context
+        return _FakeResponse(b"")
+
+    loaded = []
+    real = constellation.ssl.create_default_context
+
+    def spy(cafile=None, **kw):
+        loaded.append(cafile)
+        return real(cafile=cafile, **kw)
+
+    monkeypatch.setattr(constellation.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(constellation.ssl, "create_default_context", spy)
+    constellation._https_urlopen(urllib.request.Request("https://example.invalid"), 5)
+    assert loaded == [certifi.where()]
+    assert seen["context"] is not None

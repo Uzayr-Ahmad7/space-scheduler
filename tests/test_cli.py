@@ -99,3 +99,22 @@ def test_all_invalid_satellites_reports_clearly(tmp_path, capsys):
     printed = capsys.readouterr().out
     assert "No satellite propagated cleanly" in printed
     assert "nan" not in printed
+
+
+def test_celestrak_failure_without_cache_is_a_one_line_error(tmp_path, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise OSError("certificate verify failed")
+
+    monkeypatch.setattr("orbsched.constellation._https_urlopen", refuse)
+    with pytest.raises(SystemExit, match="Could not load CelesTrak group 'starlink'"):
+        main(
+            [
+                "orbits",
+                "--source",
+                "celestrak",
+                "--cache-dir",
+                str(tmp_path / "cache"),
+                "--out",
+                str(tmp_path / "out"),
+            ]
+        )

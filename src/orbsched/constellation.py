@@ -10,6 +10,7 @@ import http.client
 import io
 import math
 import re
+import ssl
 import time
 import urllib.parse
 import urllib.request
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+import certifi
 import numpy as np
 from sgp4 import omm
 from sgp4.api import WGS72, Satrec
@@ -91,7 +93,7 @@ def fetch_celestrak(
     cache_dir: str | Path = "data/cache",
     max_age_s: float = DEFAULT_CACHE_MAX_AGE_S,
     *,
-    _urlopen=urllib.request.urlopen,
+    _urlopen=None,
 ) -> Path:
     """Download a CelesTrak GP group as OMM CSV, reusing a recent cached copy.
 
@@ -112,7 +114,7 @@ def fetch_celestrak(
         f"{CELESTRAK_GP_URL}?{query}", headers={"User-Agent": USER_AGENT}
     )
     try:
-        with _urlopen(request, timeout=60) as resp:
+        with (_urlopen or _https_urlopen)(request, timeout=60) as resp:
             text = resp.read().decode("utf-8")
     # OSError covers URLError/HTTPError, timeouts and connections dropped
     # mid-read; HTTPException covers truncated responses.
@@ -128,6 +130,13 @@ def fetch_celestrak(
     tmp.write_text(text)
     tmp.replace(path)
     return path
+
+
+def _https_urlopen(request: urllib.request.Request, timeout: float):
+    # Use certifi's CA bundle rather than the system store: Python from the
+    # python.org macOS installer trusts no certificates until a setup script runs.
+    context = ssl.create_default_context(cafile=certifi.where())
+    return urllib.request.urlopen(request, timeout=timeout, context=context)
 
 
 def _stale_cache_or_raise(path: Path, problem: str, error: Exception) -> Path:

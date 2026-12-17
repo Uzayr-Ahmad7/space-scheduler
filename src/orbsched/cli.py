@@ -23,7 +23,10 @@ def _parse_time(text: str) -> datetime:
 
 def _load(args: argparse.Namespace, start: datetime) -> Constellation:
     if args.source == "celestrak":
-        return load_celestrak(args.group, args.cache_dir)
+        try:
+            return load_celestrak(args.group, args.cache_dir)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"Could not load CelesTrak group {args.group!r}: {exc}") from exc
     if args.source == "file":
         if not args.file:
             raise SystemExit("--file is required with --source file")
