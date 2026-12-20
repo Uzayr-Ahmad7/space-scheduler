@@ -26,6 +26,18 @@
       <canvas id="globe"></canvas>
       <div id="globe-tip" class="tip" hidden></div>
       <div class="clock" id="clock" aria-live="off"></div>
+      <div class="view-ctl">
+        <div class="seg seg-2" role="radiogroup" id="view-mode" aria-label="Camera">
+          <button role="radio" data-view="orbit" aria-checked="true">Orbit Earth</button>
+          <button role="radio" data-view="free" aria-checked="false">Free flight</button>
+        </div>
+        <button id="ride-along" class="ride" disabled>Ride along with selected satellite</button>
+        <div id="flight-hud" class="flight-hud" hidden>
+          <p id="flight-alt"></p>
+          <p class="muted">Drag to look · W/S forward/back · A/D sideways · Q/E down/up ·
+            wheel to fly forward · Shift faster · Esc stops riding along</p>
+        </div>
+      </div>
       <div id="loading" class="loading">Loading run…</div>
     </section>
 

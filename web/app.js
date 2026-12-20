@@ -4,6 +4,8 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/OrbitControls.js";
+import { FreeFlight } from "./flight.js";
+import { velocityAt } from "./flight-math.js";
 
 const EARTH_KM = 6371.0;
 const runDir = new URLSearchParams(location.search).get("run") || "run";
@@ -619,6 +621,7 @@ async function main() {
   raycaster.params.Points.threshold = satSize * 0.6;
   const mouse = new THREE.Vector2();
   function pick(ev, objects) {
+    if (flight.enabled) return flight.pick(ev, objects);
     const r = canvas.getBoundingClientRect();
     mouse.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
     raycaster.setFromCamera(mouse, camera);
@@ -643,7 +646,8 @@ async function main() {
     const hit = pick(ev, [sats, stations]);
     if (!hit) { globeTip.hidden = true; canvas.style.cursor = "grab"; return; }
     const label = hit.object === sats
-      ? `${meta.satellites[hit.index]} · ${fmt((arrays.compute_hw[state.frame * nSat + hit.index] * 100) / 1000, 1)} kW`
+      ? `${meta.satellites[hit.index]} · ${fmt((arrays.compute_hw[state.frame * nSat + hit.index] * 100) / 1000, 1)} kW` +
+        ` · ${fmt(Math.hypot(satPos[3 * hit.index], satPos[3 * hit.index + 1], satPos[3 * hit.index + 2]) * EARTH_KM - EARTH_KM, 0)} km up`
       : `${meta.stations[hit.index].name} (ground station)`;
     const r = canvas.getBoundingClientRect();
     globeTip.textContent = label;
@@ -653,6 +657,66 @@ async function main() {
     canvas.style.cursor = "pointer";
   });
   canvas.addEventListener("pointerleave", () => { globeTip.hidden = true; });
+
+  // --- Camera: orbit the globe, or free flight ----------------------------------------
+  const flight = new FreeFlight(camera, canvas, { points: [sats, stations], pointPx: [7, 8] });
+  const viewButtons = document.querySelectorAll("#view-mode button");
+  const rideBtn = document.getElementById("ride-along");
+  const flightHud = document.getElementById("flight-hud");
+  const flightAlt = document.getElementById("flight-alt");
+  function satState(s) {
+    const i = state.frame * nSat + s;
+    if (!(arrays.flags[i] & flags.valid)) return null;
+    const v = velocityAt(arrays.position_km, nSat, nFrames, state.frame, s);
+    const vel = [0, 0, 0];
+    toScene(v[0], v[1], v[2], vel);
+    return { pos: [satPos[3 * s], satPos[3 * s + 1], satPos[3 * s + 2]], vel };
+  }
+  let orbitFrom = null; // where the orbit view was when free flight started
+  function setView(mode) {
+    if (mode === "free" && !flight.enabled) {
+      orbitFrom = camera.position.clone();
+      flight.enable();
+    } else if (mode !== "free" && flight.enabled) {
+      // Back to orbiting the globe from where it was left, or failing that from the same side of the Earth.
+      const fallback = camera.position.clone();
+      flight.disable();
+      const p = orbitFrom ?? fallback;
+      camera.position.copy(p).setLength(THREE.MathUtils.clamp(p.length(), controls.minDistance, controls.maxDistance));
+      controls.target.set(0, 0, 0);
+      controls.update();
+    }
+  }
+  function sizeRing() {
+    // While flying the ring keeps a fixed size on screen, like the satellites.
+    ring.material.sizeAttenuation = !flight.enabled;
+    ring.material.needsUpdate = true;
+    if (!flight.enabled) ring.scale.setScalar(satSize * 3);
+    else ring.scale.setScalar((22 / Math.max(1, canvas.clientHeight)) * 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+  }
+  flight.onChange = () => {
+    const free = flight.enabled;
+    viewButtons.forEach((b) => b.setAttribute("aria-checked", String((b.dataset.view === "free") === free)));
+    controls.enabled = !free;
+    flightHud.hidden = !free;
+    rideBtn.textContent = flight.follow ? `Stop riding with ${flight.follow.label}` : "Ride along with selected satellite";
+    sizeRing();
+  };
+  viewButtons.forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+  rideBtn.addEventListener("click", () => {
+    if (flight.follow) { flight.stopFollowing(); return; }
+    const s = state.selected;
+    if (s < 0) return;
+    if (!flight.enabled) setView("free");
+    flight.startFollowing(() => satState(s), meta.satellites[s]);
+  });
+  let hudText = "";
+  function updateFlightHud() {
+    rideBtn.disabled = !flight.follow && state.selected < 0;
+    if (!flight.enabled) return;
+    const t = `Camera ${fmt(flight.altitudeKm(), 0)} km above the ground`;
+    if (t !== hudText) { flightAlt.textContent = t; hudText = t; }
+  }
 
   const scrub = document.getElementById("scrub");
   scrub.max = String(nFrames - 1);
@@ -696,6 +760,7 @@ async function main() {
     camera.updateProjectionMatrix();
     drawCharts();
     if (state.selected >= 0) { sparkCache = null; updateSatPanel(); }
+    sizeRing();
   }
   window.addEventListener("resize", resize);
 
@@ -703,8 +768,11 @@ async function main() {
   window.dashboard = {
     meta, seek, select: (s) => { state.selected = s; sparkCache = null; updateFrame(); },
     setMode: (m) => document.querySelector(`#colour-by button[data-mode="${m}"]`).click(),
-    render: () => { controls.update(); renderer.render(scene, camera); },
-    lookAt: (lat, lon, dist = 3.6) => { camera.position.set(...latLonToScene(lat, lon, dist)); controls.update(); },
+    render: () => { if (flight.enabled) flight.update(0); else controls.update(); renderer.render(scene, camera); },
+    lookAt: (lat, lon, dist = 3.6) => { setView("orbit"); camera.position.set(...latLonToScene(lat, lon, dist)); controls.update(); },
+    setView,
+    flight,
+    rideAlong: (s) => { setView("free"); return flight.startFollowing(() => satState(s), meta.satellites[s]); },
   };
 
   let accum = 0, last = performance.now();
@@ -721,7 +789,9 @@ async function main() {
         updateFrame();
       }
     }
-    controls.update();
+    if (flight.enabled) flight.update(dt);
+    else controls.update();
+    updateFlightHud();
     renderer.render(scene, camera);
     requestAnimationFrame(loop);
   }

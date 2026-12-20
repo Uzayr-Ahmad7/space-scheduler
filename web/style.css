@@ -91,3 +91,14 @@ h2 { font-size: 12px; margin: 0 0 8px; color: var(--text-secondary); font-weight
   .side { border-left: 0; border-top: 1px solid var(--border); }
   .charts { grid-template-columns: 1fr; }
 }
+
+/* Camera mode (orbit the globe / free flight). */
+.view-ctl { position: absolute; right: 12px; top: 12px; display: flex; flex-direction: column; gap: 6px;
+            align-items: stretch; width: 250px; }
+.seg.seg-2 { grid-template-columns: repeat(2, 1fr); background: rgba(33, 38, 45, 0.85); }
+.ride { background: rgba(33, 38, 45, 0.85); color: var(--text-primary); border: 1px solid var(--border);
+        border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 12px; cursor: pointer; }
+.ride:disabled { color: var(--text-secondary); cursor: default; }
+.flight-hud { background: rgba(13, 17, 23, 0.75); border-radius: 8px; padding: 6px 10px; font-size: 12px; }
+.flight-hud p { margin: 0; }
+.flight-hud p + p { margin-top: 4px; }
