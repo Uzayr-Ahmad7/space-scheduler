@@ -5,12 +5,19 @@ constellation, respecting power, thermal and communication-link constraints.
 It answers the question every orbital data center has to solve: which
 satellite runs which job, and when?
 
-**Status: milestones 1-4 of 6 (orbits, links, resources, scheduler) done.** The simulator propagates a real or
+**Status: milestones 1-5 of 6 (orbits, links, resources, scheduler,
+dashboard) done.** The simulator propagates a real or
 synthetic constellation with SGP4, works out when each satellite is in
 sunlight, finds every ground-station pass, builds the inter-satellite laser
 network over time, steps each satellite's solar array, battery and radiator,
 and schedules a stream of compute jobs across the fleet under all of those
 constraints.
+
+![Dashboard](docs/img/dashboard.jpg)
+
+*The web dashboard: 288 satellites coloured by the compute they're running,
+the laser mesh and ground links, day and night, the fleet's compute and job
+queue over the day, and one satellite's battery and radiator.*
 
 ![Constellation snapshot](docs/img/sunlit_snapshot.png)
 
@@ -47,6 +54,11 @@ orbsched schedule --source walker --jobs-per-hour 14000
 # The CP-SAT look-ahead scheduler against greedy (pip install -e ".[cpsat]")
 orbsched schedule --source walker --walker 53:288/24/1 --jobs-per-hour 400 \
     --isl-links 0 --policy all
+
+# Dashboard: export a run, then open it in the browser
+orbsched schedule --source walker --walker 53:288/24/1 --jobs-per-hour 2500 \
+    --export outputs/dashboard
+orbsched dashboard outputs/dashboard
 
 pytest  # unit, Hypothesis property and physics tests
 ```
@@ -123,6 +135,7 @@ tested against an independent source:
 | Radiator node | Settles at the radiative equilibrium for random loads (Hypothesis); heat stored equals heat in minus out over a day; never exceeds its limit |
 | Earth view factor | Numerical integration over the radiator's hemisphere, at four altitudes |
 | CP-SAT planner | "Plan nothing" is always feasible, so no plan is ever infeasible; plans every 5 min on the dot; backfill never touches reserved satellites; beats greedy with no laser links; the delivery-check greedy's route forecast matches a brute-force search |
+| Dashboard export | Read back as the browser does: positions within 0.5 km, every value and flag within its rounding; satellites on the Sun's side are always sunlit; link edges match a fresh network snapshot |
 | Scheduler | No satellite exceeds its power or thermal headroom; every finished job started after arrival over a route, ran its full time and was delivered over a route by its deadline; same seed, same schedule |
 
 ![Eclipse fraction vs beta angle](docs/img/eclipse_vs_beta.png)
@@ -182,8 +195,9 @@ See [docs/milestone-1-orbits.md](docs/milestone-1-orbits.md),
 [docs/milestone-2-links.md](docs/milestone-2-links.md),
 [docs/milestone-3-power.md](docs/milestone-3-power.md),
 [docs/milestone-3-thermal.md](docs/milestone-3-thermal.md),
-[docs/milestone-4-scheduler.md](docs/milestone-4-scheduler.md) and
-[docs/milestone-4-cpsat.md](docs/milestone-4-cpsat.md) for the
+[docs/milestone-4-scheduler.md](docs/milestone-4-scheduler.md),
+[docs/milestone-4-cpsat.md](docs/milestone-4-cpsat.md) and
+[docs/milestone-5-dashboard.md](docs/milestone-5-dashboard.md) for the
 physics and the scheduling behind all of this.
 
 ## Roadmap
@@ -192,7 +206,7 @@ physics and the scheduling behind all of this.
 2. ~~**Links.** Ground-station contact windows and inter-satellite line of sight, as a time-varying network graph.~~
 3. ~~**Resources.** Battery, solar input and a simple thermal cap; available compute over time.~~
 4. ~~**Scheduler v1.** Greedy baseline, then OR-Tools CP-SAT; compare throughput, energy and dropped jobs.~~
-5. **Dashboard.** 3D globe with satellites coloured by load, plus a job timeline.
+5. ~~**Dashboard.** 3D globe with satellites coloured by load, plus a job timeline.~~
 6. **Polish and publish.** Results write-up and demo video.
 
 ## Layout
@@ -211,8 +225,10 @@ src/orbsched/
   plot_links.py     Link network map, network health over time
   scheduler.py      Jobs, workload generator, routes, scheduling loop, greedy policy, scorecard
   cpsat.py          Rolling-horizon CP-SAT policy with backfill (optional OR-Tools)
+  export.py         Packs a run into run.json + run.bin for the dashboard
   plot_power.py     Power, battery and radiator timeline; compute limits vs. beta
   plot_schedule.py  Job queue, compute in use and outcomes over time
-  cli.py            `orbsched orbits`, `links`, `power`, `schedule`
+  cli.py            `orbsched orbits`, `links`, `power`, `schedule`, `dashboard`
+web/                The dashboard: static HTML/JS with three.js (vendored), coastlines
 tests/              pytest + Hypothesis
 ```

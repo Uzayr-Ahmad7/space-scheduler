@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orbital Compute Scheduler · dashboard</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.module.min.js" } }
+  </script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1>Orbital Compute Scheduler</h1>
+      <p id="run-title" class="muted">Loading run…</p>
+      <label id="run-pick-wrap" class="run-pick" hidden>Run
+        <select id="run-pick"></select>
+      </label>
+    </div>
+    <dl class="tiles" id="tiles"></dl>
+  </header>
+
+  <main class="layout">
+    <section class="globe-wrap" aria-label="3D view of the constellation">
+      <canvas id="globe"></canvas>
+      <div id="globe-tip" class="tip" hidden></div>
+      <div class="clock" id="clock" aria-live="off"></div>
+      <div id="loading" class="loading">Loading run…</div>
+    </section>
+
+    <aside class="side">
+      <section>
+        <h2>Colour satellites by</h2>
+        <div class="seg" role="radiogroup" id="colour-by">
+          <button role="radio" data-mode="load" aria-checked="true">Compute</button>
+          <button role="radio" data-mode="battery" aria-checked="false">Battery</button>
+          <button role="radio" data-mode="temp" aria-checked="false">Radiator</button>
+          <button role="radio" data-mode="route" aria-checked="false">Route</button>
+        </div>
+        <div id="legend" class="legend"></div>
+        <div class="toggles">
+          <label><input type="checkbox" id="show-isl" checked> Laser links</label>
+          <label><input type="checkbox" id="show-ground" checked> Ground links</label>
+          <label><input type="checkbox" id="dim-eclipse" checked> Dim satellites in eclipse</label>
+        </div>
+      </section>
+
+      <section id="sat-panel">
+        <h2>Satellite</h2>
+        <p class="muted" id="sat-hint">Click a satellite on the globe.</p>
+        <div id="sat-body" hidden>
+          <p class="sat-name" id="sat-name"></p>
+          <dl class="facts" id="sat-facts"></dl>
+          <div class="spark"><span class="spark-label">Compute, kW</span><canvas id="spark-compute"></canvas></div>
+          <div class="spark"><span class="spark-label">Battery, % of capacity</span><canvas id="spark-battery"></canvas></div>
+          <div class="spark" id="spark-temp-wrap"><span class="spark-label">Radiator, °C</span><canvas id="spark-temp"></canvas></div>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="bottom">
+    <div class="player">
+      <button id="play" aria-label="Play">▶</button>
+      <label class="speed">Speed
+        <select id="speed">
+          <option value="60">1 min/s</option>
+          <option value="300" selected>5 min/s</option>
+          <option value="900">15 min/s</option>
+          <option value="3600">1 h/s</option>
+        </select>
+      </label>
+      <input type="range" id="scrub" min="0" max="0" value="0" aria-label="Time">
+    </div>
+    <div class="charts">
+      <figure class="chart">
+        <figcaption>Compute in use, MW</figcaption>
+        <canvas id="chart-compute"></canvas>
+      </figure>
+      <figure class="chart">
+        <figcaption>Jobs waiting to start</figcaption>
+        <canvas id="chart-waiting"></canvas>
+      </figure>
+      <div id="chart-tip" class="tip" hidden></div>
+    </div>
+    <details class="table-view">
+      <summary>Show the timeline as a table (hourly)</summary>
+      <div id="table-wrap"></div>
+    </details>
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

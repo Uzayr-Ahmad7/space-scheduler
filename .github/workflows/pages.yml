@@ -1,0 +1,60 @@
+name: dashboard
+
+# Builds the web dashboard with three demo runs and publishes it to GitHub Pages.
+# One-time setup: Settings > Pages > Build and deployment > Source: GitHub Actions.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -e .
+      - name: Export demo runs
+        run: |
+          common="--source walker --walker 53:288/24/1 --start 2026-12-20T00:00Z --hours 24 --seed 1"
+          orbsched schedule $common --jobs-per-hour 2500 --policy greedy \
+            --out outputs/mesh --export _site/run
+          orbsched schedule $common --jobs-per-hour 400 --isl-links 0 --policy greedy \
+            --out outputs/direct --export _site/runs/no-lasers-greedy
+          orbsched schedule $common --jobs-per-hour 400 --isl-links 0 --policy greedy-delivery \
+            --out outputs/direct-delivery --export _site/runs/no-lasers-delivery
+          cp -r web/* _site/
+          cat > _site/runs.json <<'JSON'
+          [
+            {"dir": "run", "label": "Laser mesh, 2,500 jobs/h, greedy"},
+            {"dir": "runs/no-lasers-greedy", "label": "No laser links, greedy"},
+            {"dir": "runs/no-lasers-delivery", "label": "No laser links, greedy + delivery check"}
+          ]
+          JSON
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

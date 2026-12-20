@@ -14,6 +14,7 @@ import pandas as pd
 
 from orbsched import (
     cpsat,
+    export,
     links,
     plot_links,
     plot_power,
@@ -418,6 +419,35 @@ def cmd_schedule(args: argparse.Namespace) -> int:
         (folder / "scorecard.json").write_text(json.dumps(card, indent=2) + "\n")
         _print_scorecard(card)
         plot_schedule.plot_schedule_timeline(result, folder / "schedule.png")
+        if args.export:
+            frames = -(-len(track.t.tt) // args.frame_every)
+            est_mb = len(track.constellation) * frames * 11 / 1e6
+            if est_mb > 300:
+                raise SystemExit(
+                    f"Dashboard data would be about {est_mb:.0f} MB; use --frame-every "
+                    f"{int(est_mb // 150) + 1} or more, fewer --hours, or --limit"
+                )
+            target = Path(args.export) / name if len(policies) > 1 else Path(args.export)
+            t0 = time.perf_counter()
+            meta = export.export_run(
+                track,
+                stations,
+                result,
+                target,
+                export.ExportOptions(frame_every=args.frame_every, link_every=every),
+                link_options={
+                    "links_per_satellite": args.isl_links,
+                    "max_range_km": args.isl_max_range,
+                    "grazing_alt_km": args.grazing_alt,
+                },
+                title=_run_title(args, track),
+            )
+            size = (target / "run.bin").stat().st_size / 1e6
+            print(
+                f"Dashboard data: {meta['frames']} frames, {size:.1f} MB, in "
+                f"{time.perf_counter() - t0:.1f} s -> {target}/ "
+                f"(view with: orbsched dashboard {target})"
+            )
     if len(cards) > 1:
         table = pd.DataFrame(
             {
@@ -436,6 +466,69 @@ def cmd_schedule(args: argparse.Namespace) -> int:
         table.to_csv(out / "comparison.csv", float_format="%.4f")
         print("\nComparison:\n" + table.to_string(float_format=lambda v: f"{v:.3f}"))
     print(f"Wrote results to {out}/")
+    return 0
+
+
+def _run_title(args: argparse.Namespace, track: OrbitTrack) -> str:
+    n = len(track.constellation)
+    if args.source == "walker":
+        inc, total, planes, phasing = args.walker
+        shell = f"Walker {inc:g}°: {total}/{planes}/{phasing} at {args.altitude:g} km"
+    else:
+        shell = args.source
+    lasers = "no laser links" if args.isl_links == 0 else f"{args.isl_links} laser links each"
+    return f"{n} satellites ({shell}), {args.jobs_per_hour:g} jobs/h, {lasers}"
+
+
+WEB_DIR = Path(__file__).resolve().parents[2] / "web"
+
+
+def dashboard_server(web: Path, run: Path, port: int = 0):
+    """An HTTP server for the dashboard files in ``web``, with ``run`` mounted at /run/."""
+    import functools
+    import http.server
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def translate_path(self, path):
+            clean = path.split("?", 1)[0].split("#", 1)[0]
+            if clean.startswith("/run/"):
+                # Only plain file names inside the run folder.
+                return str(run / Path(clean[len("/run/") :]).name)
+            return super().translate_path(path)
+
+        def log_message(self, *a):  # keep the terminal quiet
+            pass
+
+    handler = functools.partial(Handler, directory=str(web))
+    return http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+
+
+def cmd_dashboard(args: argparse.Namespace) -> int:
+    """Serve the web dashboard, with an exported run mounted at /run/."""
+    import webbrowser
+
+    web = Path(args.web_dir) if args.web_dir else WEB_DIR
+    run = Path(args.run)
+    if not (web / "index.html").exists():
+        raise SystemExit(f"No dashboard at {web}; run from a source checkout or pass --web-dir")
+    if not (run / "run.json").exists():
+        raise SystemExit(
+            f"No exported run in {run}/. Make one with, e.g.:\n"
+            "  orbsched schedule --source walker --walker 53:288/24/1 --jobs-per-hour 2500 "
+            f"--export {run}"
+        )
+
+    server = dashboard_server(web, run, args.port)
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    print(f"Dashboard at {url} (Ctrl+C to stop)")
+    if not args.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
     return 0
 
 
@@ -599,7 +692,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="seconds between laser-mesh snapshots (direct passes are checked every step)",
     )
     p.add_argument("--out", default="outputs/schedule")
+    p.add_argument(
+        "--export",
+        metavar="DIR",
+        help="also write the run for the web dashboard (with several policies, one folder each)",
+    )
+    p.add_argument(
+        "--frame-every",
+        type=_positive_int,
+        default=1,
+        help="dashboard: keep every n-th time step (larger = smaller file)",
+    )
     p.set_defaults(func=cmd_schedule)
+
+    p = sub.add_parser("dashboard", help="open the 3D web dashboard on an exported run")
+    p.add_argument("run", nargs="?", default="outputs/dashboard", help="folder made by --export")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--no-browser", action="store_true", help="don't open a browser tab")
+    p.add_argument("--web-dir", help="dashboard files (default: web/ in the source checkout)")
+    p.set_defaults(func=cmd_dashboard)
     return parser
 
 
