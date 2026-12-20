@@ -5,11 +5,13 @@ constellation, respecting power, thermal and communication-link constraints.
 It answers the question every orbital data center has to solve: which
 satellite runs which job, and when?
 
-**Status: milestones 1-3 of 6 (orbits, links, resources) done.** The
-simulator propagates a real or synthetic constellation with SGP4, works out
-when each satellite is in sunlight, finds every ground-station pass, builds
-the inter-satellite laser network over time, and steps each satellite's solar
-array, battery and radiator to find the compute it can sustain.
+**Status: milestones 1-3 of 6 (orbits, links, resources) done; milestone 4
+(scheduler) has its greedy baseline.** The simulator propagates a real or
+synthetic constellation with SGP4, works out when each satellite is in
+sunlight, finds every ground-station pass, builds the inter-satellite laser
+network over time, steps each satellite's solar array, battery and radiator,
+and schedules a stream of compute jobs across the fleet under all of those
+constraints.
 
 ![Constellation snapshot](docs/img/sunlit_snapshot.png)
 
@@ -38,6 +40,9 @@ orbsched links --source walker --stations my_sites.csv --min-elevation 10
 
 # Resources: solar array, battery, radiator and the compute they sustain
 orbsched power --source celestrak --compute-load 5000
+
+# Scheduler: a seeded stream of jobs, placed greedily, scored
+orbsched schedule --source walker --jobs-per-hour 14000
 
 pytest  # unit, Hypothesis property and physics tests
 ```
@@ -70,6 +75,18 @@ against its beta angle. Power (blue) lands on the closed-form energy-balance
 curve and rises as eclipses shorten; the radiator (orange) caps every
 satellite near 4.8 kW. Above |beta| ≈ 33°, heat, not power, is the limit.*
 
+`orbsched schedule` writes `jobs.csv` (every job's satellite, timing,
+status and reason if dropped), `schedule_timeline.csv`, `scorecard.json`
+(jobs on time, drops by reason, waiting time, compute delivered) and
+`schedule.png` to `outputs/schedule/`.
+
+| Greedy on Starlink-like shell 1, 24 h | Jobs on time |
+| --- | --- |
+| 2,000 jobs/h | 100% |
+| 14,000 jobs/h (about the fleet's capacity) | 99.97%, but a third of jobs paused by eclipses |
+| 20,000 jobs/h (overloaded) | 91.8% |
+| 2,000 jobs/h, no laser links | 81.2%: results stranded until the next pass |
+
 `orbsched orbits` writes `eclipse_summary.csv` (one row per satellite: time in
 eclipse, number and length of eclipses, beta angle) and three figures to
 `outputs/orbits/`. A full Starlink day (about 10,000 satellites at 60 s steps)
@@ -101,6 +118,7 @@ tested against an independent source:
 | Solar input | cos(beta) loss for a single-axis array; Sun distance factor 1.034 in January and 0.967 in July |
 | Radiator node | Settles at the radiative equilibrium for random loads (Hypothesis); heat stored equals heat in minus out over a day; never exceeds its limit |
 | Earth view factor | Numerical integration over the radiator's hemisphere, at four altitudes |
+| Scheduler | No satellite exceeds its power or thermal headroom; every finished job started after arrival over a route, ran its full time and was delivered over a route by its deadline; same seed, same schedule |
 
 ![Eclipse fraction vs beta angle](docs/img/eclipse_vs_beta.png)
 
@@ -145,6 +163,9 @@ acceptable at this stage:
   battery held above 70% charge for cycle life, a 2 kW bus and a 16 m²
   radiator limited to 45 °C. Not any real spacecraft. No array or coating
   degradation, no penumbra.
+- **The scheduler moves data instantly** once a route exists (no link
+  bandwidth), never migrates a job, and lets any number of satellites use a
+  ground station at once.
 - **Heat is one node.** Radiator and electronics share one temperature, with
   average Earth infrared and albedo and no direct sunlight on the radiator.
   No cold case or heaters.
@@ -154,16 +175,17 @@ acceptable at this stage:
 
 See [docs/milestone-1-orbits.md](docs/milestone-1-orbits.md),
 [docs/milestone-2-links.md](docs/milestone-2-links.md),
-[docs/milestone-3-power.md](docs/milestone-3-power.md) and
-[docs/milestone-3-thermal.md](docs/milestone-3-thermal.md) for the physics
-behind all of this.
+[docs/milestone-3-power.md](docs/milestone-3-power.md),
+[docs/milestone-3-thermal.md](docs/milestone-3-thermal.md) and
+[docs/milestone-4-scheduler.md](docs/milestone-4-scheduler.md) for the
+physics and the scheduling behind all of this.
 
 ## Roadmap
 
 1. ~~**Orbits.** Load TLEs/OMM, propagate 24 h, sunlight and eclipse, ground tracks.~~
 2. ~~**Links.** Ground-station contact windows and inter-satellite line of sight, as a time-varying network graph.~~
 3. ~~**Resources.** Battery, solar input and a simple thermal cap; available compute over time.~~
-4. **Scheduler v1.** Greedy baseline, then OR-Tools CP-SAT; compare throughput, energy and dropped jobs.
+4. **Scheduler v1.** ~~Greedy baseline,~~ then OR-Tools CP-SAT; compare throughput, energy and dropped jobs.
 5. **Dashboard.** 3D globe with satellites coloured by load, plus a job timeline.
 6. **Polish and publish.** Results write-up and demo video.
 
@@ -181,7 +203,9 @@ src/orbsched/
   power.py          Solar generation, battery and bus, sustainable compute
   thermal.py        Radiator heat balance, Earth infrared and albedo, hot-case limit
   plot_links.py     Link network map, network health over time
+  scheduler.py      Jobs, workload generator, routes, greedy scheduler, scorecard
   plot_power.py     Power, battery and radiator timeline; compute limits vs. beta
-  cli.py            `orbsched orbits`, `orbsched links`, `orbsched power`
+  plot_schedule.py  Job queue, compute in use and outcomes over time
+  cli.py            `orbsched orbits`, `links`, `power`, `schedule`
 tests/              pytest + Hypothesis
 ```

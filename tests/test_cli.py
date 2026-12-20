@@ -273,3 +273,42 @@ def test_power_command_rejects_bad_system(tmp_path):
         main(["power", "--source", "walker", "--min-soc", "1.5", "--out", str(tmp_path)])
     with pytest.raises(SystemExit, match="Invalid thermal system"):
         main(["power", "--source", "walker", "--radiator-area", "0", "--out", str(tmp_path)])
+
+
+def test_schedule_command_with_walker_shell(tmp_path, capsys):
+    import json
+
+    out = tmp_path / "schedule"
+    code = main(
+        [
+            "schedule",
+            "--source",
+            "walker",
+            "--walker",
+            "53:72/6/1",
+            "--start",
+            "2026-12-20T00:00Z",
+            "--hours",
+            "3",
+            "--jobs-per-hour",
+            "500",
+            "--seed",
+            "7",
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+    for name in ["jobs.csv", "schedule_timeline.csv", "scorecard.json", "schedule.png"]:
+        assert (out / name).stat().st_size > 0, name
+    card = json.loads((out / "scorecard.json").read_text())
+    jobs = pd.read_csv(out / "jobs.csv")
+    assert card["jobs"] == len(jobs)
+    assert 0 <= card["on_time_frac"] <= 1
+    printed = capsys.readouterr().out
+    assert "On time:" in printed and "Routes to the ground" in printed
+
+
+def test_schedule_command_rejects_bad_workload(tmp_path):
+    with pytest.raises(SystemExit, match="Invalid workload"):
+        main(["schedule", "--source", "walker", "--jobs-per-hour", "-5", "--out", str(tmp_path)])

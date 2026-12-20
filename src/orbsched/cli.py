@@ -1,8 +1,9 @@
-"""Command-line entry point: ``orbsched orbits``, ``orbsched links`` and ``orbsched power``."""
+"""Command-line entry point: ``orbsched orbits``, ``links``, ``power`` and ``schedule``."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from datetime import UTC, datetime
@@ -10,7 +11,16 @@ from pathlib import Path
 
 import numpy as np
 
-from orbsched import links, plot_links, plot_power, plotting, power, thermal
+from orbsched import (
+    links,
+    plot_links,
+    plot_power,
+    plot_schedule,
+    plotting,
+    power,
+    scheduler,
+    thermal,
+)
 from orbsched.constellation import Constellation, load_celestrak, load_omm_csv, walker_delta
 from orbsched.eclipse import eclipse_summary
 from orbsched.propagate import OrbitTrack, propagate, stale_satellites
@@ -323,6 +333,122 @@ def cmd_power(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_schedule(args: argparse.Namespace) -> int:
+    stations = _stations(args)
+    system = _power_system(args)
+    heat = _thermal_system(args)
+    try:
+        workload = scheduler.Workload(jobs_per_hour=args.jobs_per_hour)
+    except ValueError as exc:
+        raise SystemExit(f"Invalid workload: {exc}") from exc
+    track = _load_and_propagate(args)
+    if heat is not None and track.step_s > 0.5 * heat.time_constant_s():
+        raise SystemExit(
+            f"--step {track.step_s:.0f} is too long for the thermal model; use at most "
+            f"{0.5 * heat.time_constant_s():.0f} s or --no-thermal"
+        )
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    t0 = time.perf_counter()
+    every = max(1, round(args.route_step / track.step_s))
+    routed = scheduler.route_mask(
+        track,
+        stations,
+        every=every,
+        links_per_satellite=args.isl_links,
+        max_range_km=args.isl_max_range,
+        grazing_alt_km=args.grazing_alt,
+    )
+    print(
+        f"Routes to the ground: {100 * routed.mean():.1f}% of satellite-steps "
+        f"({time.perf_counter() - t0:.1f} s)"
+    )
+
+    hours = len(track.t.tt) * track.step_s / 3600.0
+    jobs = scheduler.generate_jobs(workload, hours, seed=args.seed)
+    t0 = time.perf_counter()
+    result = scheduler.greedy_schedule(track, jobs, routed, system, heat)
+    print(f"Scheduled {len(jobs)} jobs greedily in {time.perf_counter() - t0:.1f} s")
+    card = result.scorecard()
+    result.jobs.to_csv(out / "jobs.csv", index=False, float_format="%.1f")
+    result.timeline.to_csv(out / "schedule_timeline.csv", index=False, float_format="%.3f")
+    (out / "scorecard.json").write_text(json.dumps(card, indent=2) + "\n")
+
+    print(
+        f"On time: {card['on_time']} of {card['decided']} jobs "
+        f"({100 * card['on_time_frac']:.1f}%); {card['still_in_flight']} still in flight "
+        "when the window closed"
+    )
+    if card["dropped"]:
+        print("Dropped: " + ", ".join(f"{v} {k}" for k, v in card["dropped"].items()))
+    print(
+        f"Median wait {card['median_wait_min']:.1f} min (95th percentile "
+        f"{card['p95_wait_min']:.1f}); {100 * card['jobs_paused_frac']:.0f}% of finished jobs "
+        f"were paused at some point; {card['compute_delivered_kwh'] / 1000:.1f} MWh of compute"
+    )
+    plot_schedule.plot_schedule_timeline(result, out / "schedule.png")
+    print(f"Wrote results to {out}/")
+    return 0
+
+
+def _add_station_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--stations",
+        default="builtin",
+        help="'builtin' (10 real sites), 'satnogs' (download), or a CSV path",
+    )
+    p.add_argument(
+        "--min-elevation", type=float, help="override every station's elevation mask, in degrees"
+    )
+    p.add_argument(
+        "--isl-links",
+        type=int,
+        default=links.DEFAULT_ISL_LINKS,
+        help="laser links per satellite (0 disables them)",
+    )
+    p.add_argument(
+        "--isl-max-range",
+        type=float,
+        default=links.DEFAULT_ISL_MAX_RANGE_KM,
+        help="maximum laser link range in km",
+    )
+    p.add_argument(
+        "--grazing-alt",
+        type=float,
+        default=links.DEFAULT_GRAZING_ALT_KM,
+        help="lowest altitude a laser path may pass, in km",
+    )
+
+
+def _add_resource_args(p: argparse.ArgumentParser) -> None:
+    d = power.PowerSystem()
+    p.add_argument("--array-area", type=float, default=d.array_area_m2, help="solar array, m^2")
+    p.add_argument("--cell-efficiency", type=float, default=d.cell_efficiency)
+    p.add_argument(
+        "--array-losses",
+        type=float,
+        default=d.array_losses,
+        help="fraction kept after packing, wiring, temperature and ageing",
+    )
+    p.add_argument("--pointing", choices=power.POINTING_MODES, default=d.pointing)
+    p.add_argument("--battery-wh", type=float, default=d.battery_capacity_wh)
+    p.add_argument(
+        "--min-soc",
+        type=float,
+        default=d.min_state_of_charge,
+        help="battery floor as a fraction of capacity (cycle life)",
+    )
+    p.add_argument("--base-load", type=float, default=d.base_load_w, help="bus load in W")
+    t = thermal.ThermalSystem()
+    p.add_argument("--radiator-area", type=float, default=t.radiator_area_m2, help="radiator, m^2")
+    p.add_argument("--emissivity", type=float, default=t.emissivity, help="radiator surface")
+    p.add_argument(
+        "--max-temp", type=float, default=t.max_temp_c, help="radiator temperature limit, C"
+    )
+    p.add_argument("--no-thermal", action="store_true", help="power limit only, no heat model")
+
+
 def _add_constellation_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--source", choices=["celestrak", "file", "walker"], default="celestrak")
     p.add_argument("--group", default="starlink", help="CelesTrak GP group (default: starlink)")
@@ -352,32 +478,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("links", help="ground-station contacts and the inter-satellite network")
     _add_constellation_args(p)
-    p.add_argument(
-        "--stations",
-        default="builtin",
-        help="'builtin' (10 real sites), 'satnogs' (download), or a CSV path",
-    )
-    p.add_argument(
-        "--min-elevation", type=float, help="override every station's elevation mask, in degrees"
-    )
-    p.add_argument(
-        "--isl-links",
-        type=int,
-        default=links.DEFAULT_ISL_LINKS,
-        help="laser links per satellite (0 disables them)",
-    )
-    p.add_argument(
-        "--isl-max-range",
-        type=float,
-        default=links.DEFAULT_ISL_MAX_RANGE_KM,
-        help="maximum laser link range in km",
-    )
-    p.add_argument(
-        "--grazing-alt",
-        type=float,
-        default=links.DEFAULT_GRAZING_ALT_KM,
-        help="lowest altitude a laser path may pass, in km",
-    )
+    _add_station_args(p)
     p.add_argument(
         "--graph-step", type=float, default=600.0, help="seconds between network snapshots"
     )
@@ -391,39 +492,30 @@ def build_parser() -> argparse.ArgumentParser:
         "power", help="solar power, battery, radiator heat and the compute they sustain"
     )
     _add_constellation_args(p)
-    d = power.PowerSystem()
-    p.add_argument("--array-area", type=float, default=d.array_area_m2, help="solar array, m^2")
-    p.add_argument("--cell-efficiency", type=float, default=d.cell_efficiency)
-    p.add_argument(
-        "--array-losses",
-        type=float,
-        default=d.array_losses,
-        help="fraction kept after packing, wiring, temperature and ageing",
-    )
-    p.add_argument("--pointing", choices=power.POINTING_MODES, default=d.pointing)
-    p.add_argument("--battery-wh", type=float, default=d.battery_capacity_wh)
-    p.add_argument(
-        "--min-soc",
-        type=float,
-        default=d.min_state_of_charge,
-        help="battery floor as a fraction of capacity (cycle life)",
-    )
-    p.add_argument("--base-load", type=float, default=d.base_load_w, help="bus load in W")
+    _add_resource_args(p)
     p.add_argument(
         "--compute-load", type=float, default=5000.0, help="compute power asked for, in W"
     )
-    t = thermal.ThermalSystem()
-    p.add_argument("--radiator-area", type=float, default=t.radiator_area_m2, help="radiator, m^2")
-    p.add_argument("--emissivity", type=float, default=t.emissivity, help="radiator surface")
-    p.add_argument(
-        "--max-temp", type=float, default=t.max_temp_c, help="radiator temperature limit, C"
-    )
-    p.add_argument("--no-thermal", action="store_true", help="power limit only, no heat model")
     p.add_argument(
         "--save-timeseries", action="store_true", help="also write per-step arrays to power.npz"
     )
     p.add_argument("--out", default="outputs/power")
     p.set_defaults(func=cmd_power)
+
+    p = sub.add_parser("schedule", help="generate compute jobs and schedule them greedily")
+    _add_constellation_args(p)
+    _add_station_args(p)
+    _add_resource_args(p)
+    p.add_argument("--jobs-per-hour", type=float, default=2000.0, help="mean job arrival rate")
+    p.add_argument("--seed", type=int, default=0, help="workload random seed")
+    p.add_argument(
+        "--route-step",
+        type=float,
+        default=600.0,
+        help="seconds between laser-mesh snapshots (direct passes are checked every step)",
+    )
+    p.add_argument("--out", default="outputs/schedule")
+    p.set_defaults(func=cmd_schedule)
     return parser
 
 
