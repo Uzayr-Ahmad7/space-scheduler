@@ -153,33 +153,76 @@ def shell():
     return propagate(c, START, hours=1, step_s=60)
 
 
+def _state(track, t=0):
+    return track.r_teme_km[:, t], track.v_teme_km_s[:, t]
+
+
+def _ring(angles_deg, inclination_deg=0.0, alt_km=550.0):
+    """Positions and velocities of satellites on one circular orbit."""
+    u = np.radians(np.asarray(angles_deg, dtype=float))
+    inc = np.radians(inclination_deg)
+    radius = R + alt_km
+    speed = np.sqrt(398600.4418 / radius)
+    x_hat = np.array([1.0, 0.0, 0.0])
+    y_hat = np.array([0.0, np.cos(inc), np.sin(inc)])
+    r = radius * (np.cos(u)[:, None] * x_hat + np.sin(u)[:, None] * y_hat)
+    v = speed * (-np.sin(u)[:, None] * x_hat + np.cos(u)[:, None] * y_hat)
+    return r, v
+
+
 def test_isl_degree_range_and_line_of_sight(shell):
-    r = links.itrs_positions(shell, [0])[:, 0]
-    edges, rng = links.isl_edges(r, links_per_satellite=4, max_range_km=5000)
+    r, v = _state(shell)
+    edges, rng = links.isl_edges(r, v, links_per_satellite=4, max_range_km=5000)
     degree = np.bincount(edges.ravel(), minlength=len(r))
     assert degree.max() <= 4
     assert (edges[:, 0] < edges[:, 1]).all()
     assert len(np.unique(edges, axis=0)) == len(edges)
     assert (rng <= 5000).all()
+    assert np.allclose(rng, np.linalg.norm(r[edges[:, 0]] - r[edges[:, 1]], axis=1))
     assert links.line_of_sight(r[edges[:, 0]], r[edges[:, 1]]).all()
 
 
+def test_isl_walker_shell_forms_a_grid(shell):
+    """A clean Walker shell links almost every satellite to its four grid neighbours."""
+    r, v = _state(shell)
+    edges, _ = links.isl_edges(r, v)
+    degree = np.bincount(edges.ravel(), minlength=len(r))
+    assert degree.min() >= 2
+    assert np.mean(degree == 4) > 0.5
+
+
 def test_isl_respects_short_range_limit(shell):
-    r = links.itrs_positions(shell, [0])[:, 0]
-    edges, rng = links.isl_edges(r, links_per_satellite=4, max_range_km=200)
+    r, v = _state(shell)
+    edges, rng = links.isl_edges(r, v, links_per_satellite=4, max_range_km=200)
     assert (rng <= 200).all()
-    assert len(edges) < len(links.isl_edges(r, 4, 5000)[0])
+    assert len(edges) < len(links.isl_edges(r, v, 4, 5000)[0])
 
 
-def test_isl_ignores_invalid_satellites():
-    r = np.array([[R + 550, 0, 0], [R + 550, 300, 0], [np.nan] * 3, [R + 550, -300, 0]])
-    edges, _ = links.isl_edges(r, links_per_satellite=2)
+def test_isl_links_ahead_and_behind_in_plane():
+    r, v = _ring([0, 3, 0, -3, 6])
+    r[2] = v[2] = np.nan
+    edges, _ = links.isl_edges(r, v, links_per_satellite=2)
     assert 2 not in edges
-    assert {tuple(e) for e in edges} == {(0, 1), (0, 3), (1, 3)}
+    assert {tuple(e) for e in edges} == {(0, 1), (0, 3), (1, 4)}
+
+
+def test_isl_never_links_different_shells():
+    """Satellites from other shells are close by but never partners."""
+    r1, v1 = _ring(np.arange(0, 360, 4), inclination_deg=53.0, alt_km=550.0)
+    r2, v2 = _ring(np.arange(1, 360, 4), inclination_deg=53.0, alt_km=600.0)
+    r3, v3 = _ring(np.arange(2, 360, 4), inclination_deg=70.0, alt_km=550.0)
+    r, v = np.vstack([r1, r2, r3]), np.vstack([v1, v2, v3])
+    shell_of = np.repeat([0, 1, 2], [len(r1), len(r2), len(r3)])
+    edges, _ = links.isl_edges(r, v)
+    assert len(edges)
+    assert (shell_of[edges[:, 0]] == shell_of[edges[:, 1]]).all()
+    # Each ring is one chain: every satellite has a partner ahead and behind.
+    assert (np.bincount(edges.ravel(), minlength=len(r)) == 2).all()
 
 
 def test_isl_zero_links():
-    edges, rng = links.isl_edges(np.ones((5, 3)) * 7000, links_per_satellite=0)
+    r, v = _ring([0, 3, 6])
+    edges, rng = links.isl_edges(r, v, links_per_satellite=0)
     assert edges.shape == (0, 2) and rng.shape == (0,)
 
 

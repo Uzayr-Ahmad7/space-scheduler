@@ -49,12 +49,31 @@ between each other. Here two satellites can link when:
    stay above a grazing altitude (default 80 km) over the Earth, treated as a
    sphere. For two satellites at the same radius r that means a central angle
    below 2 arccos((R + 80 km) / r), about 42° at 550 km.
-3. **They choose each other.** Each satellite ranks the visible neighbours in
-   range by distance and keeps its nearest four. A pair is linked only when
-   both ends picked it, so no satellite ever needs more than four terminals.
+3. **They are in the same shell and fly the same way.** A shell is a group of
+   satellites with nearly the same inclination (within 1°) and orbit radius
+   (within 20 km). Partners must also head within 30° of each other, which
+   rules out the opposite side of a crossing plane, where two satellites pass
+   each other at about 15 km/s and a laser could never hold lock.
+4. **They are the nearest in one of four directions.** Each satellite looks
+   for its nearest partner ahead, behind, to the right and to the left of its
+   direction of travel. That gives the "+grid" real meshes use: two links
+   along the orbit plane and two across to the neighbouring planes.
+5. **They choose each other.** A pair is linked only when both ends picked
+   it, so no satellite ever needs more than four terminals.
 
-A k-d tree finds the nearest candidates, so a 10,000-satellite snapshot takes
-a fraction of a second instead of checking 50 million pairs.
+A k-d tree per shell finds the nearest candidates, so a 10,000-satellite
+snapshot takes a fraction of a second instead of checking 50 million pairs.
+
+Why per shell: real Starlink is several shells at different inclinations
+(43°, 53°, 70°, 97.6°) and altitudes, plus satellites still raising or
+lowering their orbits. An earlier version simply linked each satellite to its
+four nearest mutual neighbours. On the real catalogue that paired satellites
+across shells, whose relative motion is fast and whose choices rarely agree,
+and only about 78-92% of satellites had a route to the ground. Keeping links
+inside a shell fixes that: on a synthetic mix of the main shells every
+shell's satellites reach the ground. Satellites between shells (orbit
+raising, decaying) find no partner and stay off the mesh, which is also what
+happens in reality until they reach their slot.
 
 ## The network over time
 
@@ -68,9 +87,10 @@ gives each satellite:
 - **path length and latency**: the route's length divided by the speed of
   light. This is pure propagation delay, with no switching or queuing.
 
-For Starlink-like shell 1 with ten stations, under 5% of satellites see a
-station at any moment, but nearly all of them can reach one through the laser
-mesh, with a median one-way light time of about 17 ms.
+For Starlink-like shell 1 with ten stations over a day, under 5% of
+satellites see a station at any moment, but every one of them can reach one
+through the laser mesh, with a median one-way light time of about 17 ms
+(95th percentile about 32 ms).
 
 ## What this leaves out
 
@@ -79,10 +99,17 @@ Worth knowing before an expert asks:
 - **No link budget.** A link is on or off by geometry. Real links have data
   rates that fall with range and elevation, and rain fade on Ka/Ku band.
 - **No pointing, slewing or acquisition.** Laser terminals take time to
-  re-point and lock on, so real constellations keep mostly fixed partners
-  (fore and aft in the same plane, plus neighbouring planes). Re-choosing the
-  nearest neighbours every snapshot is optimistic, and the mutual choice
-  leaves a few small islands with no route (about 0.5% of a large shell).
+  re-point and lock on, so real constellations keep mostly fixed partners.
+  Here partners are re-chosen at each snapshot by the same grid rule, which
+  gives mostly the same partners but can switch one instantly, which is
+  optimistic.
+- **The topology is this model's, not Starlink's.** SpaceX doesn't publish
+  which satellites link to which, how cross-plane links behave near the
+  turning latitudes, or whether shells link to each other. The grid is the
+  standard assumption in the research literature, not a reconstruction.
+- **Latency is light time only.** One-way propagation along the route, with
+  no switching, queuing or processing, and no ground-to-internet leg. Real
+  user latency is higher.
 - **No capacity.** A route exists or doesn't; nothing yet limits how much
   data it carries. That arrives with the scheduler (milestone 4).
 - **Stand-in ground stations.** The built-in sites are Earth-observation

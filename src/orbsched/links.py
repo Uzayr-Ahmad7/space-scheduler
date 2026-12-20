@@ -201,42 +201,114 @@ def line_of_sight(
     return geometry.segment_clearance_km(a_km, b_km) > radius
 
 
+# Satellites count as the same shell (and may link) when their inclinations and
+# orbit radii are this close.
+SHELL_INCLINATION_TOL_DEG = 1.0
+SHELL_RADIUS_TOL_KM = 20.0
+# Partners must be moving in roughly the same direction: the same plane or a
+# neighbouring one, not a plane crossing at a steep angle.
+MAX_HEADING_DIFF_DEG = 30.0
+# How many nearest satellites to consider as partners for each one.
+ISL_CANDIDATES = 48
+
+
+def _shells(inclination_deg: np.ndarray, radius_km: np.ndarray) -> list[np.ndarray]:
+    """Group satellites into shells: chains of satellites whose inclination and orbit
+    radius are each within tolerance of a neighbour's."""
+    features = np.stack(
+        [inclination_deg / SHELL_INCLINATION_TOL_DEG, radius_km / SHELL_RADIUS_TOL_KM], axis=1
+    )
+    pairs = cKDTree(features).query_pairs(r=1.0, p=np.inf, output_type="ndarray")
+    n = len(features)
+    graph = sparse.coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n))
+    _, labels = csgraph.connected_components(graph, directed=False)
+    order = np.argsort(labels, kind="stable")
+    return np.split(order, np.flatnonzero(np.diff(labels[order])) + 1)
+
+
 def isl_edges(
     r_km: np.ndarray,
+    v_km_s: np.ndarray,
     links_per_satellite: int = DEFAULT_ISL_LINKS,
     max_range_km: float = DEFAULT_ISL_MAX_RANGE_KM,
     grazing_alt_km: float = DEFAULT_GRAZING_ALT_KM,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Inter-satellite links at one instant: each satellite links to its nearest neighbours.
+    """Inter-satellite links at one instant, in a grid like real laser meshes.
 
-    ``r_km`` is (N, 3), with NaN rows for satellites that failed to propagate.
-    A pair is linked when each satellite is among the other's
-    ``links_per_satellite`` nearest neighbours that are in range and in line of
-    sight. Requiring the choice to be mutual keeps every satellite at or below
-    its number of laser terminals. Returns ``(edges, range_km)``, where edges is
-    (M, 2) with ``i < j``.
+    ``r_km`` and ``v_km_s`` are (N, 3) positions and velocities in one inertial
+    frame, with NaN rows for satellites that failed to propagate. Each satellite
+    looks for one partner in each of four directions: ahead, behind, right and
+    left of its direction of travel (in that order; ``links_per_satellite``
+    below 4 drops the last ones). A partner must be:
+
+    - in the same shell (similar inclination and orbit radius),
+    - heading the same way (same or neighbouring orbit plane),
+    - in range and in line of sight above ``grazing_alt_km``,
+
+    and the nearest such satellite in that direction. A pair is linked only when
+    both satellites choose each other, so no satellite uses more than
+    ``links_per_satellite`` terminals. Returns ``(edges, range_km)``, edges (M, 2)
+    with ``i < j``.
+
+    Satellites outside any shell (orbit raising or decaying) usually find no
+    partner and stay off the mesh.
     """
     n = len(r_km)
-    ok = np.flatnonzero(np.isfinite(r_km).all(axis=1))
+    ok = np.flatnonzero(np.isfinite(r_km).all(axis=1) & np.isfinite(v_km_s).all(axis=1))
     empty = np.empty((0, 2), dtype=np.int64), np.empty(0)
+    links_per_satellite = min(links_per_satellite, 4)
     if len(ok) < 2 or links_per_satellite < 1:
         return empty
-    pts = r_km[ok]
-    tree = cKDTree(pts)
-    # Ask for a few spare candidates in case the nearest are blocked by the Earth.
-    k = min(len(pts), 3 * links_per_satellite + 1)
-    dist, nbr = tree.query(pts, k=k, distance_upper_bound=max_range_km)
-    src = np.repeat(np.arange(len(pts)), k)
-    dst, dist = nbr.ravel(), dist.ravel()
-    keep = (dst < len(pts)) & (dst != src)
+    pts, vel = r_km[ok], v_km_s[ok]
+    radius = np.linalg.norm(pts, axis=1)
+    heading = vel / np.linalg.norm(vel, axis=1, keepdims=True)
+    normal = np.cross(pts, vel)
+    normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+    inclination = np.degrees(np.arccos(np.clip(normal[:, 2], -1, 1)))
+
+    # Search for partners within each shell separately, so a dense neighbouring
+    # shell can't crowd out a sparse shell's own satellites.
+    parts = []
+    for members in _shells(inclination, radius):
+        if len(members) < 2:
+            continue
+        k = min(len(members), ISL_CANDIDATES + 1)
+        dist, nbr = cKDTree(pts[members]).query(
+            pts[members], k=k, distance_upper_bound=max_range_km
+        )
+        local_src = np.repeat(np.arange(len(members)), k)
+        local_dst, dist = nbr.ravel(), dist.ravel()
+        keep = (local_dst < len(members)) & (local_dst != local_src)
+        parts.append((members[local_src[keep]], members[local_dst[keep]], dist[keep]))
+    if not parts:
+        return empty
+    src, dst, dist = (np.concatenate(x) for x in zip(*parts, strict=True))
+    keep = (
+        (np.abs(inclination[src] - inclination[dst]) <= SHELL_INCLINATION_TOL_DEG)
+        & (np.abs(radius[src] - radius[dst]) <= SHELL_RADIUS_TOL_KM)
+        & (np.sum(heading[src] * heading[dst], axis=1) >= np.cos(np.radians(MAX_HEADING_DIFF_DEG)))
+    )
     src, dst, dist = src[keep], dst[keep], dist[keep]
-    clear = line_of_sight(pts[src], pts[dst], grazing_alt_km)
-    src, dst, dist = src[clear], dst[clear], dist[clear]
-    # Results are sorted by distance per source, so rank = position within each source.
-    first = np.r_[0, np.flatnonzero(np.diff(src)) + 1]
-    rank = np.arange(len(src)) - np.repeat(first, np.diff(np.r_[first, len(src)]))
-    chosen = rank < links_per_satellite
-    src, dst, dist = src[chosen], dst[chosen], dist[chosen]
+    keep = line_of_sight(pts[src], pts[dst], grazing_alt_km)
+    src, dst, dist = src[keep], dst[keep], dist[keep]
+
+    # Direction of each candidate in the source's frame: along-track vs cross-track.
+    rel = pts[dst] - pts[src]
+    along = np.sum(rel * heading[src], axis=1)
+    cross = np.sum(rel * normal[src], axis=1)
+    slot = np.where(
+        np.abs(along) >= np.abs(cross),
+        np.where(along >= 0, 0, 1),  # ahead, behind
+        np.where(cross >= 0, 2, 3),  # right, left (relative to the orbit normal)
+    )
+    use = slot < links_per_satellite
+    src, dst, dist, slot = src[use], dst[use], dist[use], slot[use]
+    # Nearest candidate per (source, slot).
+    order = np.lexsort((dist, slot, src))
+    src, dst, slot = src[order], dst[order], slot[order]
+    first = np.r_[True, (np.diff(src) != 0) | (np.diff(slot) != 0)]
+    src, dst = src[first], dst[first]
+
     # Keep a pair only if both ends chose it.
     keys = np.minimum(src, dst) * n + np.maximum(src, dst)
     uniq, counts = np.unique(keys, return_counts=True)
@@ -278,7 +350,14 @@ def snapshot(
     """Build the network at one time step and find each satellite's route to the ground."""
     n, s = len(track.constellation), len(stations)
     r = itrs_positions(track, [time_index])[:, 0]
-    edges, rng = isl_edges(r, links_per_satellite, max_range_km, grazing_alt_km)
+    # Links are chosen in the inertial frame, where velocities mean direction of travel.
+    edges, rng = isl_edges(
+        track.r_teme_km[:, time_index].astype(float),
+        track.v_teme_km_s[:, time_index].astype(float),
+        links_per_satellite,
+        max_range_km,
+        grazing_alt_km,
+    )
 
     g_station, g_sat, g_range = [], [], []
     for k, st in enumerate(stations):

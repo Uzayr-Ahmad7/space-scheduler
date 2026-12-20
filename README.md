@@ -77,7 +77,7 @@ tested against an independent source:
 | Overhead pass | Peak elevation near 90° and pass length within 0.6 min of the two-body prediction |
 | Coverage limit | A station at 78° N never sees a 53° orbit above a 25° mask |
 | Inter-satellite line of sight | The central-angle limit `2 arccos((R + h_graze) / r)`, for random positions (Hypothesis); symmetric |
-| Laser links | Never more than four per satellite, never beyond range, never through the atmosphere |
+| Laser links | Never more than four per satellite, never beyond range, never through the atmosphere, never between shells; a Walker shell forms a +grid |
 | Routes to the ground | Each hop count is one more than the best neighbour's; no path is shorter than the straight line |
 | Vectorised pass finder | Matches the one-dimensional run finder on random masks (Hypothesis) |
 
@@ -109,12 +109,13 @@ acceptable at this stage:
 - **Links are geometry only.** A link exists when both ends can see each
   other within the limits. There is no link budget (signal strength, data
   rate), no antenna or laser slew limits and no acquisition time.
-- **Laser partners are re-chosen every snapshot** as the four nearest
-  mutually-chosen neighbours. Real constellations keep fixed partners (fore,
-  aft and the neighbouring planes) because re-pointing and re-acquiring a
-  laser link takes time. Choosing mutually caps each satellite at four links but leaves a
-  handful of small islands with no route to the ground (about 0.5% of a
-  10,000-satellite shell).
+- **Laser links follow a model grid, not Starlink's real one.** Each satellite
+  links to its nearest partner ahead, behind, left and right within its own
+  shell (same inclination and altitude), re-chosen at every snapshot.
+  SpaceX doesn't publish its link topology, and real terminals keep fixed
+  partners because re-pointing a laser takes time.
+- **Latency is one-way light time** along the route, with no switching,
+  queuing or ground-to-internet leg.
 - **The built-in stations are Earth-observation and science sites**, not
   Starlink gateways, and SatNOGS stations are amateur receivers. Both give
   realistic geography; neither could actually talk to Starlink.
