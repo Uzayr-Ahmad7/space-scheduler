@@ -196,7 +196,10 @@ def cmd_links(args: argparse.Namespace) -> int:
         f"Laser links per satellite: {series.mean_links_per_sat.mean():.2f}; "
         f"satellites with a route to the ground: "
         f"{100 * series.routed_to_ground_frac.min():.1f}-"
-        f"{100 * series.routed_to_ground_frac.max():.1f}%; "
+        f"{100 * series.routed_to_ground_frac.max():.1f}% "
+        f"(operational shells: {100 * series.operational_routed_frac.min():.1f}-"
+        f"{100 * series.operational_routed_frac.max():.1f}% of "
+        f"{series.operational_sats.max()}); "
         f"median one-way latency {series.median_latency_ms.median():.1f} ms"
     )
     if args.save_graph:

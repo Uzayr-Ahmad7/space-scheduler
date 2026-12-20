@@ -18,6 +18,7 @@ from scipy.sparse import csgraph
 from scipy.spatial import cKDTree
 
 from orbsched import geometry
+from orbsched.constellation import WGS72_RADIUS_KM, Constellation
 from orbsched.propagate import OrbitTrack
 from orbsched.stations import Station
 
@@ -211,6 +212,13 @@ MAX_HEADING_DIFF_DEG = 30.0
 # How many nearest satellites to consider as partners for each one.
 ISL_CANDIDATES = 48
 
+# A satellite counts as operational when at least this many satellites share its
+# orbit (inclination within 1 deg, mean altitude within 2 km). Working shells hold
+# hundreds to thousands of satellites at one altitude; satellites raising their orbit
+# or decaying are spread thinly over a range of altitudes.
+OPERATIONAL_SHELL_MIN_SIZE = 100
+OPERATIONAL_ALTITUDE_TOL_KM = 2.0
+
 
 def _shells(inclination_deg: np.ndarray, radius_km: np.ndarray) -> list[np.ndarray]:
     """Group satellites into shells: chains of satellites whose inclination and orbit
@@ -392,6 +400,35 @@ def snapshot(
     )
 
 
+def operational_mask(
+    constellation: Constellation,
+    min_shell_size: int = OPERATIONAL_SHELL_MIN_SIZE,
+    altitude_tol_km: float = OPERATIONAL_ALTITUDE_TOL_KM,
+    inclination_tol_deg: float = SHELL_INCLINATION_TOL_DEG,
+) -> np.ndarray:
+    """Which satellites sit in a crowded shell, and so are probably operational.
+
+    Uses each element set's mean semi-major axis and inclination, which are
+    steady over an orbit, unlike the instantaneous radius. A satellite is
+    operational when at least ``min_shell_size`` satellites (itself included)
+    are within ``altitude_tol_km`` and ``inclination_tol_deg`` of it.
+
+    This is a heuristic. It flags satellites being raised to or lowered from a
+    shell (including early Starlink v1.0 satellites, which have no laser
+    terminals), so network metrics can be reported for the working fleet.
+    """
+    if len(constellation) == 0:
+        return np.zeros(0, dtype=bool)
+    sats = constellation.satrecs
+    # satrec.a is the mean semi-major axis in WGS72 Earth radii.
+    altitude = np.array([s.a for s in sats]) * WGS72_RADIUS_KM - WGS72_RADIUS_KM
+    inclination = np.degrees([s.inclo for s in sats])
+    features = np.stack([altitude / altitude_tol_km, inclination / inclination_tol_deg], axis=1)
+    tree = cKDTree(features)
+    counts = np.array([len(x) for x in tree.query_ball_point(features, r=1.0, p=np.inf)])
+    return counts >= min_shell_size
+
+
 def network_timeseries(
     track: OrbitTrack,
     stations: Sequence[Station],
@@ -404,9 +441,13 @@ def network_timeseries(
     connected groups of satellites (ignoring stations) and the size of the
     largest, the share of satellites in direct contact with a station, the
     share with any route to the ground, and the median and 95th-percentile
-    one-way latency to the ground among those with a route.
+    one-way latency to the ground among those with a route. The
+    ``operational_*`` columns repeat the route share for satellites in a crowded
+    shell only (see :func:`operational_mask`), leaving out satellites raising or
+    lowering their orbits, which aren't meant to be on the mesh.
     """
     rows, snaps = [], []
+    operational = operational_mask(track.constellation)
     times = track.t.utc_datetime()
     n = len(track.constellation)
     for i in range(0, len(track.t.tt), every):
@@ -421,6 +462,7 @@ def network_timeseries(
         groups = np.bincount(labels[valid]) if valid.any() else np.zeros(1, dtype=int)
         reachable = valid & (snap.hops_to_ground >= 0)
         latency = snap.latency_ms[reachable]
+        op_valid = valid & operational
         rows.append(
             {
                 "time": times[i],
@@ -430,6 +472,10 @@ def network_timeseries(
                 "largest_group_frac": groups.max() / n_valid,
                 "direct_contact_frac": (valid & (snap.hops_to_ground == 1)).sum() / n_valid,
                 "routed_to_ground_frac": reachable.sum() / n_valid,
+                "operational_sats": int(op_valid.sum()),
+                "operational_routed_frac": (
+                    (reachable & operational).sum() / op_valid.sum() if op_valid.any() else np.nan
+                ),
                 "median_latency_ms": np.median(latency) if len(latency) else np.nan,
                 "p95_latency_ms": np.percentile(latency, 95) if len(latency) else np.nan,
             }

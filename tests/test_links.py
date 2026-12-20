@@ -5,6 +5,7 @@ from hypothesis import strategies as st
 from hypothesis.extra.numpy import arrays
 
 from orbsched import geometry, links, propagate, walker_delta
+from orbsched.constellation import Constellation
 from orbsched.eclipse import runs
 from orbsched.stations import Station
 from tests.conftest import START
@@ -259,6 +260,8 @@ def test_network_timeseries_connected_shell(shell):
     assert len(series) == len(snaps) == 3
     assert (series.groups == 1).all()  # the whole shell is one connected mesh
     assert (series.routed_to_ground_frac == 1.0).all()
+    assert (series.operational_sats == len(shell.constellation)).all()
+    assert (series.operational_routed_frac == 1.0).all()
     assert (series.direct_contact_frac < 0.1).all()
     assert (series.median_latency_ms.between(3, 60)).all()
 
@@ -279,3 +282,39 @@ def test_isl_links_disabled_leaves_only_direct_routes(shell):
     row = series.iloc[0]
     assert row.isl_links == 0
     assert row.routed_to_ground_frac == pytest.approx(row.direct_contact_frac)
+
+
+def _decaying(n=30):
+    """Satellites spread thinly between 330 and 440 km, like ones being deorbited."""
+    parts = [walker_delta(1, 1, 0, 53.0, 330.0 + 110.0 * k / n, START) for k in range(n)]
+    return Constellation(tuple(f"DECAY-{k}" for k in range(n)), tuple(p.satrecs[0] for p in parts))
+
+
+def _combine(*constellations):
+    return Constellation(
+        sum((c.names for c in constellations), ()),
+        sum((c.satrecs for c in constellations), ()),
+    )
+
+
+def test_operational_mask_separates_shells_from_stragglers():
+    shell_a = walker_delta(400, 20, 1, 53.0, 550.0, START)
+    shell_b = walker_delta(120, 12, 1, 97.6, 560.0, START)
+    tiny = walker_delta(40, 4, 1, 70.0, 570.0, START)
+    mask = links.operational_mask(_combine(shell_a, shell_b, tiny, _decaying()))
+    assert mask[:520].all()
+    assert not mask[520:].any()
+
+
+def test_operational_mask_empty():
+    assert links.operational_mask(Constellation((), ())).shape == (0,)
+
+
+def test_network_metrics_exclude_decaying_satellites():
+    c = _combine(walker_delta(1584, 72, 17, 53.0, 550.0, START), _decaying())
+    track = propagate(c, START, hours=0.5, step_s=60)
+    series, _ = links.network_timeseries(track, [Station("Equator", 0.0, 0.0)], every=30)
+    assert (series.operational_sats == 1584).all()
+    assert (series.operational_routed_frac == 1.0).all()
+    # Stragglers never join the shell's mesh, so most have no route.
+    assert (series.routed_to_ground_frac < 1.0).all()
