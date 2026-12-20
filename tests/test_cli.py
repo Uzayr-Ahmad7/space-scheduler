@@ -192,3 +192,38 @@ def test_links_command_bad_station_file(tmp_path):
     bad.write_text("name,lat\nX,1\n")
     with pytest.raises(SystemExit, match="Could not read stations"):
         main(["links", "--source", "walker", "--stations", str(bad), "--out", str(tmp_path)])
+
+
+def test_power_command_with_walker_shell(tmp_path, capsys):
+    out = tmp_path / "power"
+    code = main(
+        [
+            "power",
+            "--source",
+            "walker",
+            "--walker",
+            "53:24/6/1",
+            "--start",
+            "2026-12-20T00:00Z",
+            "--hours",
+            "6",
+            "--compute-load",
+            "6000",
+            "--save-timeseries",
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+    for name in ["power_summary.csv", "power_timeline.png", "compute_vs_beta.png", "power.npz"]:
+        assert (out / name).stat().st_size > 0, name
+    summary = pd.read_csv(out / "power_summary.csv")
+    assert len(summary) == 24
+    printed = capsys.readouterr().out
+    assert "Sustainable compute per satellite" in printed
+    assert "With 6.00 kW of compute asked" in printed
+
+
+def test_power_command_rejects_bad_system(tmp_path):
+    with pytest.raises(SystemExit, match="Invalid power system"):
+        main(["power", "--source", "walker", "--min-soc", "1.5", "--out", str(tmp_path)])

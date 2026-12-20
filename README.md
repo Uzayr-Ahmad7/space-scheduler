@@ -5,11 +5,12 @@ constellation, respecting power, thermal and communication-link constraints.
 It answers the question every orbital data center has to solve: which
 satellite runs which job, and when?
 
-**Status: milestones 1 and 2 of 6 (orbits, links) done.** The simulator
-propagates a real or synthetic constellation with SGP4, works out when each
-satellite is in sunlight (the first input to any power model), finds every
-ground-station pass, and builds the inter-satellite laser network over time,
-including each satellite's route and latency to the ground.
+**Status: milestones 1 and 2 of 6 (orbits, links) done; milestone 3
+(resources) has its power model.** The simulator propagates a real or
+synthetic constellation with SGP4, works out when each satellite is in
+sunlight, finds every ground-station pass, builds the inter-satellite laser
+network over time, and steps each satellite's solar array and battery to find
+the compute its power system can sustain.
 
 ![Constellation snapshot](docs/img/sunlit_snapshot.png)
 
@@ -36,6 +37,9 @@ orbsched links --source celestrak                     # 10 built-in ground stati
 orbsched links --source walker --stations satnogs     # SatNOGS volunteer stations
 orbsched links --source walker --stations my_sites.csv --min-elevation 10
 
+# Power: solar array, battery and the compute it can sustain
+orbsched power --source celestrak --compute-load 5000
+
 pytest  # unit, Hypothesis property and physics tests
 ```
 
@@ -55,7 +59,17 @@ number of links on the shortest route to a ground station. The four
 high-latitude stations never see a 53° shell above a 25° mask, which is why
 real polar ground stations serve polar orbits.*
 
-Each run writes `eclipse_summary.csv` (one row per satellite: time in
+`orbsched power` writes `power_summary.csv` (per satellite: generation,
+sustainable compute and the limit that binds, compute delivered, lowest
+battery charge, energy shunted) and two figures to `outputs/power/`.
+
+![Sustainable compute vs beta angle](docs/img/compute_vs_beta.png)
+
+*How much compute an illustrative 10 kW satellite can run, orbit after orbit,
+against its beta angle. Each simulated satellite lands on the closed-form
+energy-balance curve.*
+
+`orbsched orbits` writes `eclipse_summary.csv` (one row per satellite: time in
 eclipse, number and length of eclipses, beta angle) and three figures to
 `outputs/orbits/`. A full Starlink day (about 10,000 satellites at 60 s steps)
 propagates in well under a minute on a laptop.
@@ -81,6 +95,9 @@ tested against an independent source:
 | Laser links | Never more than four per satellite, never beyond range, never through the atmosphere, never between shells; a Walker shell forms a +grid |
 | Routes to the ground | Each hop count is one more than the best neighbour's; no path is shorter than the straight line |
 | Vectorised pass finder | Matches the one-dimensional run finder on random masks (Hypothesis) |
+| Power bus | Energy balances at every step and the battery holds exactly what went in minus losses, for random generation and demand (Hypothesis); compute never draws the battery below its floor |
+| Sustainable compute | Hand-derived energy, battery and charge-rate limits; a day's simulation serves 97% of the limit in full and curtails 110% |
+| Solar input | cos(beta) loss for a single-axis array; Sun distance factor 1.034 in January and 0.967 in July |
 
 ![Eclipse fraction vs beta angle](docs/img/eclipse_vs_beta.png)
 
@@ -121,19 +138,23 @@ acceptable at this stage:
   to the ground, against 85-88% of the whole fleet.
 - **Latency is one-way light time** along the route, with no switching,
   queuing or ground-to-internet leg.
+- **The power system is illustrative.** A 10 kW array, 15 kWh battery held
+  above 70% charge for cycle life, and a 2 kW bus. Not any real spacecraft.
+  No thermal limit yet, no array degradation, no penumbra.
 - **The built-in stations are Earth-observation and science sites**, not
   Starlink gateways, and SatNOGS stations are amateur receivers. Both give
   realistic geography; neither could actually talk to Starlink.
 
-See [docs/milestone-1-orbits.md](docs/milestone-1-orbits.md) and
-[docs/milestone-2-links.md](docs/milestone-2-links.md) for the orbital
-mechanics behind all of this.
+See [docs/milestone-1-orbits.md](docs/milestone-1-orbits.md),
+[docs/milestone-2-links.md](docs/milestone-2-links.md) and
+[docs/milestone-3-power.md](docs/milestone-3-power.md) for the physics behind
+all of this.
 
 ## Roadmap
 
 1. ~~**Orbits.** Load TLEs/OMM, propagate 24 h, sunlight and eclipse, ground tracks.~~
 2. ~~**Links.** Ground-station contact windows and inter-satellite line of sight, as a time-varying network graph.~~
-3. **Resources.** Battery, solar input and a simple thermal cap; available compute over time.
+3. **Resources.** ~~Battery, solar input, available compute over time;~~ a simple thermal cap.
 4. **Scheduler v1.** Greedy baseline, then OR-Tools CP-SAT; compare throughput, energy and dropped jobs.
 5. **Dashboard.** 3D globe with satellites coloured by load, plus a job timeline.
 6. **Polish and publish.** Results write-up and demo video.
@@ -149,7 +170,9 @@ src/orbsched/
   stations.py       Built-in ground stations, CSV loader, SatNOGS download
   links.py          Ground passes, laser links, network snapshots, routes to ground
   plotting.py       Ground tracks, sunlit snapshot, eclipse vs. beta
+  power.py          Solar generation, battery and bus, sustainable compute
   plot_links.py     Link network map, network health over time
-  cli.py            `orbsched orbits ...`, `orbsched links ...`
+  plot_power.py     Power and battery timeline, compute vs. beta
+  cli.py            `orbsched orbits`, `orbsched links`, `orbsched power`
 tests/              pytest + Hypothesis
 ```
