@@ -222,8 +222,54 @@ def test_power_command_with_walker_shell(tmp_path, capsys):
     printed = capsys.readouterr().out
     assert "Sustainable compute per satellite" in printed
     assert "With 6.00 kW of compute asked" in printed
+    assert "Radiator: 16 m^2" in printed
+    assert {"thermal_limit_w", "max_temp_c", "power_limit_w"} <= set(summary.columns)
+    assert summary.max_temp_c.max() <= 45.0 + 1e-6
+
+
+def test_power_command_without_thermal(tmp_path, capsys):
+    code = main(
+        [
+            "power",
+            "--source",
+            "walker",
+            "--walker",
+            "53:24/6/1",
+            "--start",
+            "2026-12-20T00:00Z",
+            "--hours",
+            "3",
+            "--no-thermal",
+            "--out",
+            str(tmp_path),
+        ]
+    )
+    assert code == 0
+    assert "Radiator" not in capsys.readouterr().out
+    assert "thermal_limit_w" not in pd.read_csv(tmp_path / "power_summary.csv").columns
+
+
+def test_power_command_refuses_steps_too_long_for_thermal(tmp_path):
+    with pytest.raises(SystemExit, match="too long for the thermal model"):
+        main(
+            [
+                "power",
+                "--source",
+                "walker",
+                "--walker",
+                "53:24/6/1",
+                "--hours",
+                "3",
+                "--step",
+                "900",
+                "--out",
+                str(tmp_path),
+            ]
+        )
 
 
 def test_power_command_rejects_bad_system(tmp_path):
     with pytest.raises(SystemExit, match="Invalid power system"):
         main(["power", "--source", "walker", "--min-soc", "1.5", "--out", str(tmp_path)])
+    with pytest.raises(SystemExit, match="Invalid thermal system"):
+        main(["power", "--source", "walker", "--radiator-area", "0", "--out", str(tmp_path)])

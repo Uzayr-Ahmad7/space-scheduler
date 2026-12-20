@@ -6,9 +6,9 @@ flags into solar generation, battery charge and the compute the power system
 can sustain.
 
 ```bash
-orbsched power --source celestrak                       # defaults below
-orbsched power --source walker --compute-load 6000 --battery-wh 20000
-orbsched power --source walker --pointing single-axis   # no yaw steering
+orbsched power --source celestrak --no-thermal          # power only, defaults below
+orbsched power --source walker --no-thermal --compute-load 6000 --battery-wh 20000
+orbsched power --source walker --no-thermal --pointing single-axis   # no yaw steering
 ```
 
 It writes `power_summary.csv` (one row per satellite), `power_timeline.png`,
@@ -106,9 +106,10 @@ satellite in sunlight.
 
 ## What this leaves out
 
-- **No thermal limit yet.** Compute turns almost all its power into heat,
-  and the radiators set a cap that can bind before power does. That's the
-  next part of this milestone.
+- **Heat.** Compute turns almost all its power into heat, and the radiator
+  sets a cap that can bind before power does. See
+  [milestone-3-thermal.md](milestone-3-thermal.md); `orbsched power` runs
+  both unless given `--no-thermal`.
 - **No albedo or Earth infrared** on the array. Sunlight reflected off Earth
   adds a few percent at best, on a body-mounted array.
 - **No degradation over life.** Cells lose a few percent a year to radiation,
