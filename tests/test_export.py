@@ -126,6 +126,42 @@ def test_frames_can_be_thinned_and_thermal_is_optional(track, tmp_path):
     assert len(arrays["isl_edges"]) == 0
 
 
+@pytest.mark.parametrize("alt", [350.0, 550.0, 1200.0])
+@pytest.mark.parametrize("min_el", [0.0, 10.0, 25.0, 40.0])
+def test_coverage_edge_is_seen_at_exactly_the_minimum_elevation(alt, min_el):
+    from orbsched import geometry
+
+    lam = np.radians(export.coverage_half_angle_deg(alt, min_el))
+    r = export.MEAN_EARTH_RADIUS_KM
+    up = np.array([0.0, 0.0, 1.0])
+    site = r * up
+    edge = (r + alt) * np.array([np.sin(lam), 0.0, np.cos(lam)])
+    inside = (r + alt) * np.array([np.sin(0.9 * lam), 0.0, np.cos(0.9 * lam)])
+    outside = (r + alt) * np.array([np.sin(1.1 * lam), 0.0, np.cos(1.1 * lam)])
+    assert geometry.elevation_deg(edge, site, up) == pytest.approx(min_el, abs=1e-9)
+    assert geometry.elevation_deg(inside, site, up) > min_el
+    assert geometry.elevation_deg(outside, site, up) < min_el
+
+
+def test_coverage_radius_for_a_starlink_like_shell():
+    # 550 km and a 25 deg mask: a footprint about 940 km in radius on the ground.
+    lam = export.coverage_half_angle_deg(550.0, 25.0)
+    assert np.radians(lam) * export.MEAN_EARTH_RADIUS_KM == pytest.approx(940, abs=15)
+    with pytest.raises(ValueError):
+        export.coverage_half_angle_deg(550.0, 90.0)
+
+
+def test_stations_carry_their_coverage(exported):
+    _, meta, _, _ = exported
+    assert meta["coverage_altitude_km"] == pytest.approx(550, abs=15)
+    for st, src in zip(meta["stations"], BUILTIN_STATIONS, strict=True):
+        assert st["min_elevation_deg"] == src.min_elevation_deg
+        expected = export.coverage_half_angle_deg(
+            meta["coverage_altitude_km"], src.min_elevation_deg
+        )
+        assert st["coverage_deg"] == pytest.approx(expected)
+
+
 def test_options_are_validated():
     with pytest.raises(ValueError):
         export.ExportOptions(frame_every=0)
