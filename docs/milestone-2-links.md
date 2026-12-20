@@ -75,6 +75,34 @@ shell's satellites reach the ground. Satellites between shells (orbit
 raising, decaying) find no partner and stay off the mesh, which is also what
 happens in reality until they reach their slot.
 
+### Operational satellites
+
+A whole-fleet "share with a route" mixes two populations. On the CelesTrak
+catalogue of 20 December 2026 (11,140 satellites), about 1,950 are not in a
+working shell: early v1.0 satellites being lowered to burn up (they carry no
+laser terminals at all) and fresh launches below 400 km still raising their
+orbits. Most of them have no route, so only 85-88% of the whole fleet does.
+
+`operational_mask` sets these aside using each element set's mean altitude
+and inclination: a satellite is operational when at least 100 satellites
+share its orbit (within 1° of inclination and 5 km of mean altitude) and its
+mean altitude is at least 400 km. The time series then reports
+`operational_routed_frac` next to the whole-fleet figure. On the same
+catalogue that is 9,189 operational satellites, of which 99.7-100% have a
+route to the ground over six hours.
+
+This is a reporting heuristic, and it has limits:
+
+- One element set can't tell a satellite parked in a shell from one passing
+  through it. A robust version would compare two downloads days apart and
+  flag satellites whose altitude changed.
+- The 400 km floor is Starlink-specific. If SpaceX fills a new shell below
+  it, those satellites would be set aside, and their poor connectivity (a
+  half-filled shell can't form a grid) would be hidden rather than reported.
+  An attempt to use orbit-plane spread instead failed: Earth's bulge (J2)
+  turns low orbit planes fast enough that a few weeks of launches already
+  cover all 360° of RAAN.
+
 ## The network over time
 
 Every `--graph-step` seconds (default 10 minutes) the code builds a graph:

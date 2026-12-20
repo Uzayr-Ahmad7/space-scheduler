@@ -43,7 +43,8 @@ pytest  # unit, Hypothesis property and physics tests
 start, end, peak elevation, closest range), `contact_summary.csv` (per
 satellite: passes, contact minutes, longest wait for a station),
 `network_timeseries.csv` (per snapshot: laser links, connectivity, share of
-satellites with a route to the ground, latency) and two figures to
+satellites with a route to the ground, for the whole fleet and for
+satellites in working shells, latency) and two figures to
 `outputs/links/`. `--save-graph` also stores every snapshot's edges in
 `network.npz` for the scheduler milestones.
 
@@ -114,6 +115,10 @@ acceptable at this stage:
   shell (same inclination and altitude), re-chosen at every snapshot.
   SpaceX doesn't publish its link topology, and real terminals keep fixed
   partners because re-pointing a laser takes time.
+- **"Operational" is a heuristic.** Satellites below 400 km or outside a
+  crowded shell (raising, decaying, early v1.0 without lasers) are reported
+  separately. On the real catalogue 99.7-100% of operational satellites route
+  to the ground, against 85-88% of the whole fleet.
 - **Latency is one-way light time** along the route, with no switching,
   queuing or ground-to-internet leg.
 - **The built-in stations are Earth-observation and science sites**, not
