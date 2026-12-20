@@ -10,8 +10,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from orbsched import (
+    cpsat,
     links,
     plot_links,
     plot_power,
@@ -338,9 +340,26 @@ def cmd_schedule(args: argparse.Namespace) -> int:
     system = _power_system(args)
     heat = _thermal_system(args)
     try:
-        workload = scheduler.Workload(jobs_per_hour=args.jobs_per_hour)
+        workload = scheduler.Workload(
+            jobs_per_hour=args.jobs_per_hour, slack_min=(args.slack_min, args.slack_max)
+        )
     except ValueError as exc:
         raise SystemExit(f"Invalid workload: {exc}") from exc
+    settings = None
+    if args.policy in ("cpsat", "both"):
+        if not cpsat.available():
+            raise SystemExit(
+                '--policy cpsat needs OR-Tools: pip install -e ".[cpsat]" '
+                "(on Python 3.15 add --pre until a stable release supports it)"
+            )
+        try:
+            settings = cpsat.CpSatSettings(
+                replan_s=args.plan_every,
+                horizon_s=args.plan_horizon,
+                time_limit_s=args.plan_time_limit,
+            )
+        except ValueError as exc:
+            raise SystemExit(f"Invalid CP-SAT settings: {exc}") from exc
     track = _load_and_propagate(args)
     if heat is not None and track.step_s > 0.5 * heat.time_constant_s():
         raise SystemExit(
@@ -367,14 +386,55 @@ def cmd_schedule(args: argparse.Namespace) -> int:
 
     hours = len(track.t.tt) * track.step_s / 3600.0
     jobs = scheduler.generate_jobs(workload, hours, seed=args.seed)
-    t0 = time.perf_counter()
-    result = scheduler.greedy_schedule(track, jobs, routed, system, heat)
-    print(f"Scheduled {len(jobs)} jobs greedily in {time.perf_counter() - t0:.1f} s")
-    card = result.scorecard()
-    result.jobs.to_csv(out / "jobs.csv", index=False, float_format="%.1f")
-    result.timeline.to_csv(out / "schedule_timeline.csv", index=False, float_format="%.3f")
-    (out / "scorecard.json").write_text(json.dumps(card, indent=2) + "\n")
+    policies = ["greedy", "cpsat"] if args.policy == "both" else [args.policy]
+    cards = {}
+    for name in policies:
+        folder = out / name if len(policies) > 1 else out
+        folder.mkdir(parents=True, exist_ok=True)
+        t0 = time.perf_counter()
+        if name == "greedy":
+            result = scheduler.greedy_schedule(track, jobs, routed, system, heat)
+        else:
+            result = cpsat.cpsat_schedule(track, jobs, routed, system, heat, settings)
+        print(f"\n[{name}] scheduled {len(jobs)} jobs in {time.perf_counter() - t0:.1f} s")
+        if name == "cpsat":
+            solves = pd.DataFrame(result.solves)
+            solves.to_csv(folder / "plans.csv", index=False, float_format="%.3f")
+            solved = solves[solves.status.isin(["OPTIMAL", "FEASIBLE"])]
+            print(
+                f"{len(solves)} plans; {len(solved)} solved "
+                f"({(solves.status == 'OPTIMAL').sum()} proven optimal), median "
+                f"{solved.wall_s.median() if len(solved) else float('nan'):.2f} s each"
+            )
+        card = result.scorecard()
+        cards[name] = card
+        result.jobs.to_csv(folder / "jobs.csv", index=False, float_format="%.1f")
+        result.timeline.to_csv(folder / "schedule_timeline.csv", index=False, float_format="%.3f")
+        (folder / "scorecard.json").write_text(json.dumps(card, indent=2) + "\n")
+        _print_scorecard(card)
+        plot_schedule.plot_schedule_timeline(result, folder / "schedule.png")
+    if len(cards) > 1:
+        table = pd.DataFrame(
+            {
+                name: {
+                    "on_time_frac": c["on_time_frac"],
+                    "on_time": c["on_time"],
+                    "decided": c["decided"],
+                    "dropped": sum(c["dropped"].values()),
+                    "median_wait_min": c["median_wait_min"],
+                    "jobs_paused_frac": c["jobs_paused_frac"],
+                    "compute_delivered_kwh": c["compute_delivered_kwh"],
+                }
+                for name, c in cards.items()
+            }
+        )
+        table.to_csv(out / "comparison.csv", float_format="%.4f")
+        print("\nComparison:\n" + table.to_string(float_format=lambda v: f"{v:.3f}"))
+    print(f"Wrote results to {out}/")
+    return 0
 
+
+def _print_scorecard(card: dict) -> None:
     print(
         f"On time: {card['on_time']} of {card['decided']} jobs "
         f"({100 * card['on_time_frac']:.1f}%); {card['still_in_flight']} still in flight "
@@ -387,9 +447,6 @@ def cmd_schedule(args: argparse.Namespace) -> int:
         f"{card['p95_wait_min']:.1f}); {100 * card['jobs_paused_frac']:.0f}% of finished jobs "
         f"were paused at some point; {card['compute_delivered_kwh'] / 1000:.1f} MWh of compute"
     )
-    plot_schedule.plot_schedule_timeline(result, out / "schedule.png")
-    print(f"Wrote results to {out}/")
-    return 0
 
 
 def _add_station_args(p: argparse.ArgumentParser) -> None:
@@ -502,12 +559,33 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default="outputs/power")
     p.set_defaults(func=cmd_power)
 
-    p = sub.add_parser("schedule", help="generate compute jobs and schedule them greedily")
+    p = sub.add_parser("schedule", help="generate compute jobs and schedule them")
     _add_constellation_args(p)
     _add_station_args(p)
     _add_resource_args(p)
     p.add_argument("--jobs-per-hour", type=float, default=2000.0, help="mean job arrival rate")
     p.add_argument("--seed", type=int, default=0, help="workload random seed")
+    p.add_argument("--slack-min", type=float, default=30.0, help="shortest deadline slack, minutes")
+    p.add_argument("--slack-max", type=float, default=240.0, help="longest deadline slack, minutes")
+    p.add_argument(
+        "--policy",
+        choices=["greedy", "cpsat", "both"],
+        default="greedy",
+        help="scheduler; 'both' runs each on the same jobs and compares them",
+    )
+    c = cpsat.CpSatSettings()
+    p.add_argument(
+        "--plan-every", type=float, default=c.replan_s, help="CP-SAT: seconds between plans"
+    )
+    p.add_argument(
+        "--plan-horizon", type=float, default=c.horizon_s, help="CP-SAT: seconds each plan covers"
+    )
+    p.add_argument(
+        "--plan-time-limit",
+        type=float,
+        default=c.time_limit_s,
+        help="CP-SAT: solver time limit per plan, seconds",
+    )
     p.add_argument(
         "--route-step",
         type=float,

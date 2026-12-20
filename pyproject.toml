@@ -23,6 +23,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "hypothesis>=6.100", "ruff>=0.5"]
+# The CP-SAT scheduler. On Python 3.15 only a pre-release exists so far:
+# pip install --pre ortools
+cpsat = ["ortools>=9.10"]
 
 [project.scripts]
 orbsched = "orbsched.cli:main"

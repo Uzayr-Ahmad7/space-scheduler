@@ -224,9 +224,39 @@ class ScheduleResult:
     timeline: pd.DataFrame
     resources: ResourceStepper
     routed: np.ndarray
+    policy: str = "greedy"
 
     def scorecard(self) -> dict:
         return scorecard(self.jobs, self.resources.step_h * 3600.0)
+
+
+class GreedyPolicy:
+    """Earliest deadline first, each job on the routed satellite with the most room now."""
+
+    name = "greedy"
+
+    def place(self, sim: SimState, k: int, queue: np.ndarray, spare: np.ndarray):
+        for j in queue:
+            s = int(np.argmax(spare))
+            if spare[s] + 1e-9 < sim.job_power[j]:
+                continue  # nothing can take it now; a smaller job may still fit
+            spare[s] -= sim.job_power[j]
+            yield j, s
+
+
+@dataclass
+class SimState:
+    """What a policy can see when it decides: the track, routes, resources and jobs."""
+
+    track: OrbitTrack
+    routed: np.ndarray
+    resources: ResourceStepper
+    arrival: np.ndarray
+    deadline: np.ndarray
+    job_power: np.ndarray
+    remaining: np.ndarray
+    status: np.ndarray
+    sat: np.ndarray
 
 
 def greedy_schedule(
@@ -237,6 +267,26 @@ def greedy_schedule(
     thermal_system: thermal.ThermalSystem | None = None,
 ) -> ScheduleResult:
     """Run the greedy policy (see the module docstring) over the whole track."""
+    return run_schedule(track, jobs, routed, power_system, thermal_system, GreedyPolicy())
+
+
+def run_schedule(
+    track: OrbitTrack,
+    jobs: pd.DataFrame,
+    routed: np.ndarray,
+    power_system: power.PowerSystem,
+    thermal_system: thermal.ThermalSystem | None,
+    policy,
+) -> ScheduleResult:
+    """Step through time, letting ``policy`` place waiting jobs, and score the result.
+
+    Everything except the choice of where and when to start a job is shared,
+    so policies are compared on identical physics and rules. ``policy.place``
+    gets the simulation state, the step, the waiting jobs (earliest deadline
+    first) and each satellite's spare compute (minus infinity where it has no
+    route); it yields ``(job, satellite)`` pairs to start now, and must keep
+    each satellite's total within its spare compute.
+    """
     step_s = track.step_s
     n_sat, n_t = track.valid.shape
     res = ResourceStepper(track, power_system, thermal_system)
@@ -257,6 +307,7 @@ def greedy_schedule(
     started_order = np.full(m, -1)  # placement sequence, to pause the newest first
     order_counter = 0
     by_deadline = np.argsort(deadline, kind="stable")
+    sim = SimState(track, routed, res, arrival, deadline, job_power, remaining, status, sat)
 
     rows = []
     for k in range(n_t):
@@ -294,17 +345,19 @@ def greedy_schedule(
                 else:
                     status[j] = PAUSED
 
-        # New jobs: earliest deadline first, on the routed satellite with the most room.
+        # New jobs: the policy decides which start now, and where.
         spare = np.where(routed[:, k], headroom - load, -np.inf)
         queue = by_deadline[(status[by_deadline] == WAITING) & (arrival[by_deadline] <= now)]
-        for j in queue:
-            s = int(np.argmax(spare))
-            if spare[s] + 1e-9 < job_power[j]:
-                continue  # nothing can take it now; a smaller job may still fit
+        for j, s in policy.place(sim, k, queue, spare.copy()):
+            if (
+                status[j] != WAITING
+                or not routed[s, k]
+                or load[s] + job_power[j] > headroom[s] + 1e-6
+            ):
+                raise RuntimeError(f"policy {policy.name!r} made an invalid placement")
             sat[j], start[j], status[j] = s, now, RUNNING
             started_order[j], order_counter = order_counter, order_counter + 1
             load[s] += job_power[j]
-            spare[s] -= job_power[j]
 
         served = res.step(k, load)
         running = np.flatnonzero(status == RUNNING)
@@ -344,7 +397,7 @@ def greedy_schedule(
     out["status"] = [STATUS_NAMES[s] for s in status]
     out["on_time"] = status == DONE
     out["reason"] = reason
-    return ScheduleResult(out, pd.DataFrame(rows), res, routed)
+    return ScheduleResult(out, pd.DataFrame(rows), res, routed, policy.name)
 
 
 def scorecard(jobs: pd.DataFrame, step_s: float) -> dict:
