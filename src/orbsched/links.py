@@ -212,12 +212,15 @@ MAX_HEADING_DIFF_DEG = 30.0
 # How many nearest satellites to consider as partners for each one.
 ISL_CANDIDATES = 48
 
-# A satellite counts as operational when at least this many satellites share its
-# orbit (inclination within 1 deg, mean altitude within 2 km). Working shells hold
-# hundreds to thousands of satellites at one altitude; satellites raising their orbit
-# or decaying are spread thinly over a range of altitudes.
+# A satellite counts as operational when its shell is both crowded and spread round
+# the Earth: at least this many satellites share its orbit (inclination within 1 deg,
+# mean altitude within 5 km) and their orbit planes leave no gap in right ascension
+# of the ascending node wider than this. Working shells fill many evenly spaced
+# planes; satellites raising or lowering their orbit are spread thinly in altitude,
+# and a fresh launch batch sits in one or a few planes.
 OPERATIONAL_SHELL_MIN_SIZE = 100
-OPERATIONAL_ALTITUDE_TOL_KM = 2.0
+OPERATIONAL_ALTITUDE_TOL_KM = 5.0
+OPERATIONAL_MAX_RAAN_GAP_DEG = 60.0
 
 
 def _shells(inclination_deg: np.ndarray, radius_km: np.ndarray) -> list[np.ndarray]:
@@ -400,22 +403,32 @@ def snapshot(
     )
 
 
+def _max_circular_gap_deg(angles_deg: np.ndarray) -> float:
+    """Widest empty arc between angles on a circle."""
+    a = np.sort(np.mod(angles_deg, 360.0))
+    return float(np.max(np.diff(np.append(a, a[0] + 360.0))))
+
+
 def operational_mask(
     constellation: Constellation,
     min_shell_size: int = OPERATIONAL_SHELL_MIN_SIZE,
     altitude_tol_km: float = OPERATIONAL_ALTITUDE_TOL_KM,
     inclination_tol_deg: float = SHELL_INCLINATION_TOL_DEG,
+    max_raan_gap_deg: float = OPERATIONAL_MAX_RAAN_GAP_DEG,
 ) -> np.ndarray:
-    """Which satellites sit in a crowded shell, and so are probably operational.
+    """Which satellites sit in a working shell, and so are probably operational.
 
-    Uses each element set's mean semi-major axis and inclination, which are
-    steady over an orbit, unlike the instantaneous radius. A satellite is
-    operational when at least ``min_shell_size`` satellites (itself included)
-    are within ``altitude_tol_km`` and ``inclination_tol_deg`` of it.
+    Uses each element set's mean semi-major axis, inclination and right
+    ascension of the ascending node (RAAN), which are steady over an orbit,
+    unlike the instantaneous radius. A satellite is operational when the
+    satellites within ``altitude_tol_km`` and ``inclination_tol_deg`` of it
+    (itself included) number at least ``min_shell_size`` and their orbit planes
+    leave no RAAN gap wider than ``max_raan_gap_deg``.
 
     This is a heuristic. It flags satellites being raised to or lowered from a
     shell (including early Starlink v1.0 satellites, which have no laser
-    terminals), so network metrics can be reported for the working fleet.
+    terminals) and fresh launch batches still in a few low planes, so network
+    metrics can be reported for the working fleet.
     """
     if len(constellation) == 0:
         return np.zeros(0, dtype=bool)
@@ -423,10 +436,15 @@ def operational_mask(
     # satrec.a is the mean semi-major axis in WGS72 Earth radii.
     altitude = np.array([s.a for s in sats]) * WGS72_RADIUS_KM - WGS72_RADIUS_KM
     inclination = np.degrees([s.inclo for s in sats])
+    raan = np.degrees([s.nodeo for s in sats])
     features = np.stack([altitude / altitude_tol_km, inclination / inclination_tol_deg], axis=1)
-    tree = cKDTree(features)
-    counts = np.array([len(x) for x in tree.query_ball_point(features, r=1.0, p=np.inf)])
-    return counts >= min_shell_size
+    neighbours = cKDTree(features).query_ball_point(features, r=1.0, p=np.inf)
+    return np.array(
+        [
+            len(nb) >= min_shell_size and _max_circular_gap_deg(raan[nb]) <= max_raan_gap_deg
+            for nb in neighbours
+        ]
+    )
 
 
 def network_timeseries(
