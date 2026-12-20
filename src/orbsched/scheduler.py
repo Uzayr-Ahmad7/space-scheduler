@@ -20,10 +20,14 @@ scheduler steps through time with the real physics from milestones 2 and 3:
 
 The greedy policy only looks at the present. It will happily start a job just
 before an eclipse; that is the baseline an optimising scheduler should beat.
+``DeliveryGreedyPolicy`` adds one forecast, the next route to the ground, and
+the CP-SAT policy (``orbsched.cpsat``) plans ahead in full; both plug into the
+same ``run_schedule`` loop.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -244,6 +248,53 @@ class GreedyPolicy:
             yield j, s
 
 
+class DeliveryGreedyPolicy:
+    """Greedy, but only onto satellites that can send the result down in time.
+
+    The same earliest-deadline-first order and "most room now" choice as
+    ``GreedyPolicy``, with one forecast added: a satellite qualifies only if
+    its next route to the ground after the job would finish comes before the
+    job's deadline. Orbits are predictable, so this is a lookup, not a guess.
+    It's the cheapest fix for the greedy policy's main failure without laser
+    links, and the baseline that shows what a full planner adds beyond it.
+    """
+
+    name = "greedy-delivery"
+
+    def __init__(self) -> None:
+        self._next_route: np.ndarray | None = None
+
+    def place(self, sim: SimState, k: int, queue: np.ndarray, spare: np.ndarray):
+        if self._next_route is None:
+            self._next_route = next_route_steps(sim.routed)
+        step_s, n_t = sim.track.step_s, sim.routed.shape[1]
+        now = k * step_s
+        for j in queue:
+            fits = np.flatnonzero(spare + 1e-9 >= sim.job_power[j])
+            if len(fits) == 0:
+                continue  # nothing can take it now; a smaller job may still fit
+            finish_k = min(n_t, math.ceil((now + sim.remaining[j]) / step_s - 1e-9))
+            deliver_k = self._next_route[fits, finish_k]
+            ok = fits[(deliver_k < n_t) & (deliver_k * step_s <= sim.deadline[j] + 1e-9)]
+            if len(ok) == 0:
+                continue  # leave it waiting: a later pass may still work
+            s = int(ok[np.argmax(spare[ok])])
+            spare[s] -= sim.job_power[j]
+            yield j, s
+
+
+def next_route_steps(routed: np.ndarray) -> np.ndarray:
+    """``out[s, k]``: the first step at or after ``k`` when satellite ``s`` has a
+    route to the ground, or the number of steps if it never does again. One extra
+    column (``k`` = number of steps) holds that sentinel, so jobs finishing at the
+    very end of the window can be looked up too."""
+    n, t = routed.shape
+    out = np.full((n, t + 1), t, dtype=np.int32)
+    for k in range(t - 1, -1, -1):
+        out[:, k] = np.where(routed[:, k], k, out[:, k + 1])
+    return out
+
+
 @dataclass
 class SimState:
     """What a policy can see when it decides: the track, routes, resources and jobs."""
@@ -268,6 +319,17 @@ def greedy_schedule(
 ) -> ScheduleResult:
     """Run the greedy policy (see the module docstring) over the whole track."""
     return run_schedule(track, jobs, routed, power_system, thermal_system, GreedyPolicy())
+
+
+def delivery_greedy_schedule(
+    track: OrbitTrack,
+    jobs: pd.DataFrame,
+    routed: np.ndarray,
+    power_system: power.PowerSystem,
+    thermal_system: thermal.ThermalSystem | None = None,
+) -> ScheduleResult:
+    """Run greedy with the delivery forecast (``DeliveryGreedyPolicy``)."""
+    return run_schedule(track, jobs, routed, power_system, thermal_system, DeliveryGreedyPolicy())
 
 
 def run_schedule(

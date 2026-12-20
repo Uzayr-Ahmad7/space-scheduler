@@ -346,7 +346,11 @@ def cmd_schedule(args: argparse.Namespace) -> int:
     except ValueError as exc:
         raise SystemExit(f"Invalid workload: {exc}") from exc
     settings = None
-    if args.policy in ("cpsat", "both"):
+    policies = {
+        "both": ["greedy", "cpsat"],
+        "all": ["greedy", "greedy-delivery", "cpsat"],
+    }.get(args.policy, [args.policy])
+    if "cpsat" in policies:
         if not cpsat.available():
             raise SystemExit(
                 '--policy cpsat needs OR-Tools: pip install -e ".[cpsat]" '
@@ -386,7 +390,6 @@ def cmd_schedule(args: argparse.Namespace) -> int:
 
     hours = len(track.t.tt) * track.step_s / 3600.0
     jobs = scheduler.generate_jobs(workload, hours, seed=args.seed)
-    policies = ["greedy", "cpsat"] if args.policy == "both" else [args.policy]
     cards = {}
     for name in policies:
         folder = out / name if len(policies) > 1 else out
@@ -394,6 +397,8 @@ def cmd_schedule(args: argparse.Namespace) -> int:
         t0 = time.perf_counter()
         if name == "greedy":
             result = scheduler.greedy_schedule(track, jobs, routed, system, heat)
+        elif name == "greedy-delivery":
+            result = scheduler.delivery_greedy_schedule(track, jobs, routed, system, heat)
         else:
             result = cpsat.cpsat_schedule(track, jobs, routed, system, heat, settings)
         print(f"\n[{name}] scheduled {len(jobs)} jobs in {time.perf_counter() - t0:.1f} s")
@@ -569,9 +574,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--slack-max", type=float, default=240.0, help="longest deadline slack, minutes")
     p.add_argument(
         "--policy",
-        choices=["greedy", "cpsat", "both"],
+        choices=["greedy", "greedy-delivery", "cpsat", "both", "all"],
         default="greedy",
-        help="scheduler; 'both' runs each on the same jobs and compares them",
+        help="scheduler; 'both' compares greedy and cpsat on the same jobs, 'all' adds "
+        "greedy-delivery (greedy that checks the result can be sent down in time)",
     )
     c = cpsat.CpSatSettings()
     p.add_argument(

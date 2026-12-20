@@ -46,7 +46,7 @@ orbsched schedule --source walker --jobs-per-hour 14000
 
 # The CP-SAT look-ahead scheduler against greedy (pip install -e ".[cpsat]")
 orbsched schedule --source walker --walker 53:288/24/1 --jobs-per-hour 400 \
-    --isl-links 0 --policy both
+    --isl-links 0 --policy all
 
 pytest  # unit, Hypothesis property and physics tests
 ```
@@ -122,7 +122,7 @@ tested against an independent source:
 | Solar input | cos(beta) loss for a single-axis array; Sun distance factor 1.034 in January and 0.967 in July |
 | Radiator node | Settles at the radiative equilibrium for random loads (Hypothesis); heat stored equals heat in minus out over a day; never exceeds its limit |
 | Earth view factor | Numerical integration over the radiator's hemisphere, at four altitudes |
-| CP-SAT planner | "Plan nothing" is always feasible, so no plan is ever infeasible; plans every 5 min on the dot; backfill never touches reserved satellites; beats greedy with no laser links |
+| CP-SAT planner | "Plan nothing" is always feasible, so no plan is ever infeasible; plans every 5 min on the dot; backfill never touches reserved satellites; beats greedy with no laser links; the delivery-check greedy's route forecast matches a brute-force search |
 | Scheduler | No satellite exceeds its power or thermal headroom; every finished job started after arrival over a route, ran its full time and was delivered over a route by its deadline; same seed, same schedule |
 
 ![Eclipse fraction vs beta angle](docs/img/eclipse_vs_beta.png)

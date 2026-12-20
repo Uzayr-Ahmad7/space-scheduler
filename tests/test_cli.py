@@ -319,13 +319,13 @@ def test_schedule_command_compares_both_policies(tmp_path, capsys):
     out = tmp_path / "compare"
     args = ["schedule", "--source", "walker", "--walker", "53:36/6/1"]
     args += ["--start", "2026-12-20T00:00Z", "--hours", "2", "--jobs-per-hour", "100"]
-    args += ["--policy", "both", "--plan-time-limit", "1", "--out", str(out)]
+    args += ["--policy", "all", "--plan-time-limit", "1", "--out", str(out)]
     assert main(args) == 0
-    for policy in ["greedy", "cpsat"]:
+    for policy in ["greedy", "greedy-delivery", "cpsat"]:
         assert (out / policy / "scorecard.json").stat().st_size > 0
     assert (out / "cpsat" / "plans.csv").stat().st_size > 0
     comparison = pd.read_csv(out / "comparison.csv", index_col=0)
-    assert {"greedy", "cpsat"} <= set(comparison.columns) | set(comparison.index)
+    assert {"greedy", "greedy-delivery", "cpsat"} <= set(comparison.columns)
     assert "cpsat" in capsys.readouterr().out
 
 

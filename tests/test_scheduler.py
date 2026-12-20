@@ -1,6 +1,8 @@
 import numpy as np
 import pandas as pd
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from orbsched import power, propagate, scheduler, thermal, walker_delta
 from orbsched.stations import BUILTIN_STATIONS
@@ -189,3 +191,52 @@ def test_scorecard_by_hand():
     assert card["compute_delivered_kwh"] == pytest.approx(1.0 + 1.0)
     assert card["median_wait_min"] == pytest.approx(2.0)
     assert card["jobs_paused_frac"] == pytest.approx(0.5)
+
+
+# --- Greedy with a delivery forecast ------------------------------------------------------
+
+
+@given(st.integers(1, 4), st.integers(1, 40), st.data())
+def test_next_route_steps_matches_a_direct_search(n, t, data):
+    routed = np.array(data.draw(st.lists(st.booleans(), min_size=n * t, max_size=n * t)))
+    routed = routed.reshape(n, t)
+    nxt = scheduler.next_route_steps(routed)
+    assert nxt.shape == (n, t + 1)
+    for s in range(n):
+        for k in range(t + 1):
+            later = np.flatnonzero(routed[s, k:])
+            assert nxt[s, k] == (k + later[0] if len(later) else t)
+
+
+@pytest.fixture(scope="module")
+def direct(track):
+    return scheduler.route_mask(track, BUILTIN_STATIONS, links_per_satellite=0)
+
+
+def test_delivery_greedy_only_places_jobs_it_can_deliver(track, direct):
+    jobs = scheduler.generate_jobs(scheduler.Workload(jobs_per_hour=150), hours=6, seed=3)
+    result = scheduler.delivery_greedy_schedule(track, jobs, direct, POWER, HEAT)
+    assert result.policy == "greedy-delivery"
+    # Every placement had a forecast route after finishing and before the deadline,
+    # so nothing is lost for want of a pass (pauses can still make a job late).
+    started = result.jobs[result.jobs.satellite >= 0]
+    nxt = scheduler.next_route_steps(direct)
+    finish_k = np.ceil((started.start_s + started.duration_s) / track.step_s - 1e-9)
+    finish_k = np.minimum(finish_k.astype(int), direct.shape[1])
+    deliver_k = nxt[started.satellite, finish_k]
+    assert (deliver_k * track.step_s <= started.deadline_s + 1e-6).all()
+
+    greedy = scheduler.greedy_schedule(track, jobs, direct, POWER, HEAT)
+    assert result.scorecard()["on_time_frac"] > greedy.scorecard()["on_time_frac"] + 0.05
+
+
+def test_delivery_greedy_never_starts_a_job_that_cannot_finish(track, jobs):
+    # With a route at every step, the forecast only rules out jobs that can't
+    # finish by their deadline (or by the end of the window). Greedy starts those
+    # anyway, at capacity, and they crowd out jobs that could have made it.
+    always = np.ones(track.valid.shape, dtype=bool)
+    greedy = scheduler.greedy_schedule(track, jobs, always, POWER, HEAT)
+    result = scheduler.delivery_greedy_schedule(track, jobs, always, POWER, HEAT)
+    started = result.jobs[result.jobs.satellite >= 0]
+    assert (started.start_s + started.duration_s <= started.deadline_s + 1e-6).all()
+    assert result.scorecard()["on_time"] >= greedy.scorecard()["on_time"]
