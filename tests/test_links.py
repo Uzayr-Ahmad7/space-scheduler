@@ -297,20 +297,20 @@ def _combine(*constellations):
     )
 
 
-def _one_plane(n, inclination_deg, altitude_km, raan_deg=0.0):
-    """A launch batch: n satellites spread along a single orbit plane."""
-    c = walker_delta(n, 1, 0, inclination_deg, altitude_km, START, raan0_deg=raan_deg)
-    return Constellation(tuple(f"BATCH-{k}" for k in range(n)), c.satrecs)
-
-
 def test_operational_mask_separates_shells_from_stragglers():
     shell_a = walker_delta(400, 20, 1, 53.0, 550.0, START)
     shell_b = walker_delta(120, 12, 1, 97.6, 560.0, START)
     tiny = walker_delta(40, 4, 1, 70.0, 570.0, START)
-    batch = _one_plane(150, 43.0, 350.0)
-    mask = links.operational_mask(_combine(shell_a, shell_b, tiny, _decaying(), batch))
+    low = walker_delta(300, 20, 1, 43.0, 350.0, START)  # crowded and spread, but too low
+    mask = links.operational_mask(_combine(shell_a, shell_b, tiny, _decaying(), low))
     assert mask[:520].all()
     assert not mask[520:].any()
+
+
+def test_operational_mask_rejects_a_descending_stream():
+    """Hundreds of satellites spread evenly from 400 to 500 km never look like a shell."""
+    stream = _combine(*(walker_delta(3, 3, 0, 53.0, 400.0 + k / 3, START) for k in range(300)))
+    assert not links.operational_mask(stream).any()
 
 
 def test_operational_mask_keeps_shell_edges():
