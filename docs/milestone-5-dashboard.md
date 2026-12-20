@@ -3,7 +3,10 @@
 A 3D view of a scheduling run, in the browser. The globe shows every satellite,
 coloured by the compute it is running, its battery, its radiator temperature or
 whether it can reach the ground. It also shows the laser and ground links, with
-day and night from the Sun's actual direction. Under the globe are a time
+day and night from the Sun's actual direction. Each satellite has a fading
+trail of its last 15 minutes, which makes the orbital planes and the direction
+of travel readable. Each ground station has a coverage circle: a satellite
+inside it sees the station above its elevation mask. Under the globe are a time
 slider and the fleet's compute and job queue over the day. Clicking a
 satellite shows its state and its whole day of compute, battery and
 temperature.
@@ -80,6 +83,15 @@ also Earth-fixed, and lights the globe in a shader. Links come from the same
 network snapshots as the scheduler (every `--route-step`, 10 minutes by
 default) and are drawn at the satellites' current positions.
 
+**Coverage circles.** For a satellite at altitude *h* and a station with
+minimum elevation *ε*, the circle's radius, as an angle at the Earth's centre,
+is λ = arccos(R cos ε / (R + h)) − ε. This comes from the triangle formed by
+the Earth's centre, the station and the satellite. With the built-in stations'
+25° mask and a 550 km shell that's 8.5°, about 940 km on the ground. Ten such
+circles cover a small part of the planet, which is why the no-laser runs
+struggle. The circle is drawn for the fleet's median altitude, on a spherical
+Earth.
+
 ## How it's checked
 
 `tests/test_export.py` reads every exported file back, the way the browser
@@ -93,6 +105,9 @@ does, and compares it with the simulation:
 - **Links.** The stored edges match a fresh network snapshot, and every
   index points at a real satellite or station.
 - **Jobs and timeline.** They match the scheduler's output.
+- **Coverage circles.** A satellite placed on the circle's edge sees the
+  station at exactly the minimum elevation; one just inside sees it higher,
+  and one just outside lower. Checked for four masks and three altitudes.
 - **File layout.** Arrays are 8-byte aligned, fill the file exactly, and
   the JSON has no NaN, which browsers reject.
 - **The page.** Every file the page loads exists, and every array it reads
@@ -101,7 +116,8 @@ does, and compares it with the simulation:
   CLI explains what to do when a run is missing.
 
 The page itself was checked in headless Chromium: no console errors,
-playback advances, the charts' hover tooltips and the run menu work.
+playback advances, the charts' hover tooltips, the layer toggles and the run
+menu work.
 Those browser checks aren't part of CI.
 
 ## What this leaves out

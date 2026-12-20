@@ -212,6 +212,49 @@ async function main() {
   }));
   scene.add(stations);
 
+  // Station coverage: where a satellite at the fleet's median altitude sees the station
+  // above its elevation mask. A translucent cap on the globe, with an outline.
+  const coverage = new THREE.Group();
+  {
+    const SEG = 72;
+    const fillPos = [], linePos = [];
+    meta.stations.forEach((st) => {
+      const lam = ((st.coverage_deg ?? 8.5) * Math.PI) / 180;
+      const c = new THREE.Vector3(...latLonToScene(st.lat_deg, st.lon_deg, 1));
+      // Two unit vectors perpendicular to the station's vertical.
+      const a = new THREE.Vector3(0, 1, 0).cross(c);
+      if (a.lengthSq() < 1e-9) a.set(1, 0, 0);
+      a.normalize();
+      const b = c.clone().cross(a).normalize();
+      const rim = [];
+      for (let i = 0; i <= SEG; i++) {
+        const t = (2 * Math.PI * i) / SEG;
+        const dir = a.clone().multiplyScalar(Math.cos(t)).add(b.clone().multiplyScalar(Math.sin(t)));
+        rim.push(c.clone().multiplyScalar(Math.cos(lam)).add(dir.multiplyScalar(Math.sin(lam))));
+      }
+      const cf = c.clone().multiplyScalar(1.0008);
+      for (let i = 0; i < SEG; i++) {
+        const p = rim[i].clone().multiplyScalar(1.0008), q = rim[i + 1].clone().multiplyScalar(1.0008);
+        fillPos.push(cf.x, cf.y, cf.z, p.x, p.y, p.z, q.x, q.y, q.z);
+        const p2 = rim[i].clone().multiplyScalar(1.001), q2 = rim[i + 1].clone().multiplyScalar(1.001);
+        linePos.push(p2.x, p2.y, p2.z, q2.x, q2.y, q2.z);
+      }
+    });
+    const fg = new THREE.BufferGeometry();
+    fg.setAttribute("position", new THREE.Float32BufferAttribute(fillPos, 3));
+    coverage.add(new THREE.Mesh(fg, new THREE.MeshBasicMaterial({
+      color: STATION, transparent: true, opacity: 0.1, depthWrite: false, side: THREE.DoubleSide,
+    })));
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute("position", new THREE.Float32BufferAttribute(linePos, 3));
+    coverage.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: STATION, transparent: true, opacity: 0.55 })));
+  }
+  scene.add(coverage);
+  if (meta.coverage_altitude_km) {
+    document.getElementById("coverage-label").textContent =
+      `Station coverage (satellite at ${Math.round(meta.coverage_altitude_km)} km)`;
+  }
+
   // Satellites.
   const satPos = new Float32Array(nSat * 3);
   const satCol = new Float32Array(nSat * 3);
@@ -250,6 +293,16 @@ async function main() {
     scene.add(l);
     return l;
   };
+  // Trails: each satellite's last ~15 minutes as segments fading towards the past.
+  const trailFrames = Math.max(2, Math.round(900 / meta.frame_step_s));
+  const trailGeom = new THREE.BufferGeometry();
+  trailGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(nSat * trailFrames * 6), 3));
+  trailGeom.setAttribute("color", new THREE.BufferAttribute(new Float32Array(nSat * trailFrames * 8), 4));
+  trailGeom.setDrawRange(0, 0);
+  const trails = new THREE.LineSegments(trailGeom, new THREE.LineBasicMaterial({
+    vertexColors: true, transparent: true, depthWrite: false,
+  }));
+  scene.add(trails);
   const islLines = makeLines(maxIsl, ISL, 0.28);
   const gndLines = makeLines(maxGnd, STATION, 0.75);
 
@@ -312,6 +365,7 @@ async function main() {
     satGeom.attributes.position.needsUpdate = true;
     satGeom.attributes.color.needsUpdate = true;
     satGeom.computeBoundingSphere();
+    updateTrails(f);
     const sd = arrays.sun_dir;
     sunUniform.value.set(sd[3 * f], sd[3 * f + 2], -sd[3 * f + 1]);
 
@@ -344,6 +398,32 @@ async function main() {
     document.getElementById("scrub").value = String(f);
     drawCharts();
     updateSatPanel();
+  }
+
+  const pA = [0, 0, 0], pB = [0, 0, 0];
+  function updateTrails(f) {
+    if (!document.getElementById("show-trails").checked) { trailGeom.setDrawRange(0, 0); return; }
+    const pos = arrays.position_km, fl = arrays.flags;
+    const tp = trailGeom.attributes.position.array, tc = trailGeom.attributes.color.array;
+    let n = 0;
+    for (let s = 0; s < nSat; s++) {
+      const r = satCol[3 * s], g = satCol[3 * s + 1], b = satCol[3 * s + 2];
+      for (let k = 0; k < trailFrames && f - k - 1 >= 0; k++) {
+        const i1 = (f - k) * nSat + s, i0 = (f - k - 1) * nSat + s;
+        if (!(fl[i1] & flags.valid) || !(fl[i0] & flags.valid)) break;
+        toScene(pos[3 * i1], pos[3 * i1 + 1], pos[3 * i1 + 2], pA);
+        toScene(pos[3 * i0], pos[3 * i0 + 1], pos[3 * i0 + 2], pB);
+        tp.set(pA, 6 * n); tp.set(pB, 6 * n + 3);
+        // Fade linearly from 60% at the satellite to nothing 15 minutes back.
+        const a1 = 0.6 * (1 - k / trailFrames), a0 = 0.6 * (1 - (k + 1) / trailFrames);
+        tc.set([r, g, b, a1, r, g, b, a0], 8 * n);
+        n++;
+      }
+    }
+    trailGeom.setDrawRange(0, 2 * n);
+    trailGeom.attributes.position.needsUpdate = true;
+    trailGeom.attributes.color.needsUpdate = true;
+    trailGeom.computeBoundingSphere();
   }
 
   // --- Timeline charts ----------------------------------------------------------------
@@ -599,7 +679,8 @@ async function main() {
     renderLegend();
     updateFrame();
   }));
-  for (const id of ["show-isl", "show-ground", "dim-eclipse"])
+  document.getElementById("show-coverage").addEventListener("change", (e) => { coverage.visible = e.target.checked; });
+  for (const id of ["show-isl", "show-ground", "show-trails", "dim-eclipse"])
     document.getElementById(id).addEventListener("change", () => { renderLegend(); updateFrame(); });
   window.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;

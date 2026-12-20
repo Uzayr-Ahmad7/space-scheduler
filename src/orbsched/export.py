@@ -52,6 +52,27 @@ class ExportOptions:
             raise ValueError("frame_every and link_every must be >= 1, max_jobs >= 0")
 
 
+MEAN_EARTH_RADIUS_KM = 6371.0
+
+
+def coverage_half_angle_deg(
+    altitude_km: float, min_elevation_deg: float, earth_radius_km: float = MEAN_EARTH_RADIUS_KM
+) -> float:
+    """Angle at the Earth's centre between a ground station and the edge of its coverage.
+
+    A satellite at ``altitude_km`` sees the station at or above
+    ``min_elevation_deg`` exactly when it's within this angle of the point
+    overhead. From the triangle Earth's centre, station, satellite:
+    ``lambda = arccos(R cos(el) / (R + h)) - el``. A spherical Earth: good to
+    a fraction of a degree, which is all a map circle needs.
+    """
+    if altitude_km <= 0 or not 0 <= min_elevation_deg < 90:
+        raise ValueError("need altitude_km > 0 and 0 <= min_elevation_deg < 90")
+    el = math.radians(min_elevation_deg)
+    r = earth_radius_km
+    return math.degrees(math.acos(r * math.cos(el) / (r + altitude_km)) - el)
+
+
 class _Packer:
     """Collects arrays into one buffer and records where each one sits."""
 
@@ -157,6 +178,10 @@ def export_run(
         pack.add(f"job_{col}", placed[col].to_numpy(np.float32))
     pack.add("job_status", placed.status.map(status_code).to_numpy(np.uint8))
 
+    # Coverage circles are drawn for a satellite at the fleet's median altitude.
+    alt = track.alt_km[track.valid]
+    coverage_alt = float(np.median(alt)) if alt.size else 550.0
+
     start = track.datetimes[0]
     timeline = result.timeline
     meta = {
@@ -173,8 +198,16 @@ def export_run(
         "link_step_s": step_s * opt.link_every,
         "link_snapshots": len(snap_steps),
         "satellites": list(track.constellation.names),
+        "coverage_altitude_km": coverage_alt,
         "stations": [
-            {"name": s.name, "lat_deg": s.lat_deg, "lon_deg": s.lon_deg} for s in stations
+            {
+                "name": s.name,
+                "lat_deg": s.lat_deg,
+                "lon_deg": s.lon_deg,
+                "min_elevation_deg": s.min_elevation_deg,
+                "coverage_deg": coverage_half_angle_deg(coverage_alt, s.min_elevation_deg),
+            }
+            for s in stations
         ],
         "has_thermal": has_thermal,
         "max_temp_c": None,
