@@ -114,7 +114,7 @@ def fetch_celestrak(
         f"{CELESTRAK_GP_URL}?{query}", headers={"User-Agent": USER_AGENT}
     )
     try:
-        with (_urlopen or _https_urlopen)(request, timeout=60) as resp:
+        with (_urlopen or https_urlopen)(request, timeout=60) as resp:
             text = resp.read().decode("utf-8")
     # OSError covers URLError/HTTPError, timeouts and connections dropped
     # mid-read; HTTPException covers truncated responses.
@@ -132,7 +132,8 @@ def fetch_celestrak(
     return path
 
 
-def _https_urlopen(request: urllib.request.Request, timeout: float):
+def https_urlopen(request: urllib.request.Request, timeout: float):
+    """``urlopen`` that verifies HTTPS against certifi's CA bundle."""
     # Use certifi's CA bundle rather than the system store: Python from the
     # python.org macOS installer trusts no certificates until a setup script runs.
     context = ssl.create_default_context(cafile=certifi.where())

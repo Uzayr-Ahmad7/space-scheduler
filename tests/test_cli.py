@@ -105,7 +105,7 @@ def test_celestrak_failure_without_cache_is_a_one_line_error(tmp_path, monkeypat
     def refuse(*args, **kwargs):
         raise OSError("certificate verify failed")
 
-    monkeypatch.setattr("orbsched.constellation._https_urlopen", refuse)
+    monkeypatch.setattr("orbsched.constellation.https_urlopen", refuse)
     with pytest.raises(SystemExit, match="Could not load CelesTrak group 'starlink'"):
         main(
             [
@@ -118,3 +118,77 @@ def test_celestrak_failure_without_cache_is_a_one_line_error(tmp_path, monkeypat
                 str(tmp_path / "out"),
             ]
         )
+
+
+def test_links_command_with_walker_shell(tmp_path, capsys):
+    out = tmp_path / "links"
+    code = main(
+        [
+            "links",
+            "--source",
+            "walker",
+            "--walker",
+            "53:72/6/1",
+            "--start",
+            "2026-12-17T00:00Z",
+            "--hours",
+            "2",
+            "--step",
+            "60",
+            "--graph-step",
+            "1800",
+            "--save-graph",
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+    for name in [
+        "contacts.csv",
+        "contact_summary.csv",
+        "network_timeseries.csv",
+        "network_map.png",
+        "network_over_time.png",
+        "network.npz",
+    ]:
+        assert (out / name).stat().st_size > 0, name
+    assert len(pd.read_csv(out / "network_timeseries.csv")) == 5
+    printed = capsys.readouterr().out
+    assert "No passes above the mask at:" in printed and "Svalbard" in printed
+
+
+def test_links_command_with_station_file_and_mask(tmp_path, capsys):
+    stations = tmp_path / "s.csv"
+    stations.write_text("name,lat_deg,lon_deg\nEquator,0,0\n")
+    code = main(
+        [
+            "links",
+            "--source",
+            "walker",
+            "--walker",
+            "53:72/6/1",
+            "--start",
+            "2026-12-17T00:00Z",
+            "--hours",
+            "1",
+            "--stations",
+            str(stations),
+            "--min-elevation",
+            "10",
+            "--isl-links",
+            "0",
+            "--out",
+            str(tmp_path / "o"),
+        ]
+    )
+    assert code == 0
+    contacts = pd.read_csv(tmp_path / "o" / "contacts.csv")
+    assert set(contacts.station) <= {"Equator"}
+    assert (contacts.max_elevation_deg >= 10).all()
+
+
+def test_links_command_bad_station_file(tmp_path):
+    bad = tmp_path / "bad.csv"
+    bad.write_text("name,lat\nX,1\n")
+    with pytest.raises(SystemExit, match="Could not read stations"):
+        main(["links", "--source", "walker", "--stations", str(bad), "--out", str(tmp_path)])

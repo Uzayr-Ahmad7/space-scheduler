@@ -218,6 +218,6 @@ def test_https_uses_certifi_bundle(monkeypatch):
 
     monkeypatch.setattr(constellation.urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(constellation.ssl, "create_default_context", spy)
-    constellation._https_urlopen(urllib.request.Request("https://example.invalid"), 5)
+    constellation.https_urlopen(urllib.request.Request("https://example.invalid"), 5)
     assert loaded == [certifi.where()]
     assert seen["context"] is not None

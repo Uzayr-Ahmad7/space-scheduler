@@ -113,3 +113,52 @@ def analytic_eclipse_fraction(
     r = np.asarray(radius_km, dtype=float)
     ratio = np.sqrt(r**2 - SHADOW_RADIUS_KM**2) / (r * np.cos(beta))
     return np.where(ratio < 1.0, np.arccos(np.minimum(ratio, 1.0)) / np.pi, 0.0)
+
+
+def geodetic_to_itrs(lat_deg, lon_deg, alt_km) -> np.ndarray:
+    """WGS84 latitude, longitude (deg) and altitude (km) to Earth-fixed position, shape (..., 3)."""
+    lat, lon = np.radians(lat_deg), np.radians(lon_deg)
+    n = WGS84_A_KM / np.sqrt(1 - WGS84_E2 * np.sin(lat) ** 2)
+    return np.stack(
+        [
+            (n + alt_km) * np.cos(lat) * np.cos(lon),
+            (n + alt_km) * np.cos(lat) * np.sin(lon),
+            (n * (1 - WGS84_E2) + alt_km) * np.sin(lat),
+        ],
+        axis=-1,
+    )
+
+
+def local_up(lat_deg, lon_deg) -> np.ndarray:
+    """Unit vector along the ellipsoid normal (local vertical) at a geodetic location."""
+    lat, lon = np.radians(lat_deg), np.radians(lon_deg)
+    return np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], axis=-1)
+
+
+def elevation_deg(target_km: np.ndarray, site_km: np.ndarray, up: np.ndarray) -> np.ndarray:
+    """Elevation of targets (..., 3) above the horizon of a site, in degrees.
+
+    The horizon is the plane perpendicular to the local vertical ``up``, so 90
+    degrees is straight overhead and 0 is on the horizon. Returns NaN where the
+    target position is NaN.
+    """
+    rel = target_km - site_km
+    rng = np.linalg.norm(rel, axis=-1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.degrees(np.arcsin(np.clip((rel @ up) / rng, -1.0, 1.0)))
+
+
+def segment_clearance_km(a_km: np.ndarray, b_km: np.ndarray) -> np.ndarray:
+    """Smallest distance from Earth's centre to the straight segment between a and b.
+
+    Two satellites can see each other when this is larger than the Earth's
+    radius plus a margin for the atmosphere (lasers and radio both degrade in
+    the lower atmosphere), so a line that grazes the surface is not a link.
+    """
+    d = b_km - a_km
+    dd = np.sum(d * d, axis=-1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        s = np.clip(-np.sum(a_km * d, axis=-1) / dd, 0.0, 1.0)
+    s = np.where(dd > 0, s, 0.0)
+    closest = a_km + s[..., None] * d
+    return np.linalg.norm(closest, axis=-1)
