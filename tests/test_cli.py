@@ -312,3 +312,26 @@ def test_schedule_command_with_walker_shell(tmp_path, capsys):
 def test_schedule_command_rejects_bad_workload(tmp_path):
     with pytest.raises(SystemExit, match="Invalid workload"):
         main(["schedule", "--source", "walker", "--jobs-per-hour", "-5", "--out", str(tmp_path)])
+
+
+def test_schedule_command_compares_both_policies(tmp_path, capsys):
+    pytest.importorskip("ortools")
+    out = tmp_path / "compare"
+    args = ["schedule", "--source", "walker", "--walker", "53:36/6/1"]
+    args += ["--start", "2026-12-20T00:00Z", "--hours", "2", "--jobs-per-hour", "100"]
+    args += ["--policy", "both", "--plan-time-limit", "1", "--out", str(out)]
+    assert main(args) == 0
+    for policy in ["greedy", "cpsat"]:
+        assert (out / policy / "scorecard.json").stat().st_size > 0
+    assert (out / "cpsat" / "plans.csv").stat().st_size > 0
+    comparison = pd.read_csv(out / "comparison.csv", index_col=0)
+    assert {"greedy", "cpsat"} <= set(comparison.columns) | set(comparison.index)
+    assert "cpsat" in capsys.readouterr().out
+
+
+def test_schedule_command_explains_missing_ortools(tmp_path, monkeypatch):
+    from orbsched import cpsat
+
+    monkeypatch.setattr(cpsat, "cp_model", None)
+    with pytest.raises(SystemExit, match="OR-Tools"):
+        main(["schedule", "--source", "walker", "--policy", "cpsat", "--out", str(tmp_path)])
