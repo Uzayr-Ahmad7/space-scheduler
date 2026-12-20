@@ -1,4 +1,4 @@
-"""Command-line entry point: ``orbsched orbits ...`` and ``orbsched links ...``."""
+"""Command-line entry point: ``orbsched orbits``, ``orbsched links`` and ``orbsched power``."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from orbsched import links, plot_links, plotting
+from orbsched import links, plot_links, plot_power, plotting, power
 from orbsched.constellation import Constellation, load_celestrak, load_omm_csv, walker_delta
 from orbsched.eclipse import eclipse_summary
 from orbsched.propagate import OrbitTrack, propagate, stale_satellites
@@ -211,6 +211,80 @@ def cmd_links(args: argparse.Namespace) -> int:
     return 0
 
 
+def _power_system(args: argparse.Namespace) -> power.PowerSystem:
+    try:
+        return power.PowerSystem(
+            array_area_m2=args.array_area,
+            cell_efficiency=args.cell_efficiency,
+            array_losses=args.array_losses,
+            pointing=args.pointing,
+            battery_capacity_wh=args.battery_wh,
+            min_state_of_charge=args.min_soc,
+            base_load_w=args.base_load,
+        )
+    except ValueError as exc:
+        raise SystemExit(f"Invalid power system: {exc}") from exc
+
+
+def cmd_power(args: argparse.Namespace) -> int:
+    system = _power_system(args)
+    if args.compute_load < 0:
+        raise SystemExit("--compute-load must not be negative")
+    track = _load_and_propagate(args)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    t0 = time.perf_counter()
+    result = power.simulate(track, system, args.compute_load)
+    summary = power.power_summary(track, system, result)
+    summary.to_csv(out / "power_summary.csv", index=False, float_format="%.4f")
+    print(f"Simulated power for {len(summary)} satellites in {time.perf_counter() - t0:.1f} s")
+    if args.save_timeseries:
+        np.savez_compressed(
+            out / "power.npz",
+            state_of_charge=result.state_of_charge.astype(np.float32),
+            generated_w=result.generated_w.astype(np.float32),
+            compute_w=result.compute_w.astype(np.float32),
+            step_s=track.step_s,
+        )
+
+    ok = summary[summary.valid_fraction == 1.0]
+    if ok.empty:
+        print("No satellite propagated cleanly over the whole window; wrote the summary only.")
+        return 1
+    print(
+        f"Array: {system.peak_array_w / 1000:.1f} kW peak ({system.pointing}); "
+        f"battery {system.battery_capacity_wh / 1000:.1f} kWh, floor "
+        f"{100 * system.min_state_of_charge:.0f}%; bus load {system.base_load_w / 1000:.1f} kW"
+    )
+    q = ok.sustainable_compute_w.quantile([0.05, 0.5, 0.95]) / 1000
+    print(
+        f"Sustainable compute per satellite: median {q[0.5]:.2f} kW "
+        f"(5-95%: {q[0.05]:.2f}-{q[0.95]:.2f} kW); limited by "
+        + ", ".join(f"{k} {v}" for k, v in ok.limited_by.value_counts().items())
+    )
+    if args.compute_load > 0:
+        served = (ok.compute_delivered_frac >= 0.999).mean()
+        print(
+            f"With {args.compute_load / 1000:.2f} kW of compute asked: "
+            f"{100 * ok.compute_delivered_frac.mean():.1f}% delivered on average; "
+            f"{100 * served:.0f}% of satellites served in full"
+        )
+    if (dipped := (ok.min_state_of_charge < system.min_state_of_charge - 1e-9).sum()) > 0:
+        print(
+            f"{dipped} satellites dipped below the battery floor to carry the bus load "
+            f"(lowest {100 * ok.min_state_of_charge.min():.0f}%)"
+        )
+    if (short := (ok.base_load_shortfall_wh > 1e-6).sum()) > 0:
+        print(f"Warning: {short} satellites could not power their bus load at some point")
+
+    sample = int(ok.eclipse_fraction.idxmax())
+    plot_power.plot_power_timeline(track, result, system, sample, out / "power_timeline.png")
+    plot_power.plot_compute_vs_beta(track, summary, system, out / "compute_vs_beta.png")
+    print(f"Wrote results to {out}/")
+    return 0
+
+
 def _add_constellation_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--source", choices=["celestrak", "file", "walker"], default="celestrak")
     p.add_argument("--group", default="starlink", help="CelesTrak GP group (default: starlink)")
@@ -274,6 +348,35 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--out", default="outputs/links")
     p.set_defaults(func=cmd_links)
+
+    p = sub.add_parser("power", help="solar power, battery charge and sustainable compute")
+    _add_constellation_args(p)
+    d = power.PowerSystem()
+    p.add_argument("--array-area", type=float, default=d.array_area_m2, help="solar array, m^2")
+    p.add_argument("--cell-efficiency", type=float, default=d.cell_efficiency)
+    p.add_argument(
+        "--array-losses",
+        type=float,
+        default=d.array_losses,
+        help="fraction kept after packing, wiring, temperature and ageing",
+    )
+    p.add_argument("--pointing", choices=power.POINTING_MODES, default=d.pointing)
+    p.add_argument("--battery-wh", type=float, default=d.battery_capacity_wh)
+    p.add_argument(
+        "--min-soc",
+        type=float,
+        default=d.min_state_of_charge,
+        help="battery floor as a fraction of capacity (cycle life)",
+    )
+    p.add_argument("--base-load", type=float, default=d.base_load_w, help="bus load in W")
+    p.add_argument(
+        "--compute-load", type=float, default=5000.0, help="compute power asked for, in W"
+    )
+    p.add_argument(
+        "--save-timeseries", action="store_true", help="also write per-step arrays to power.npz"
+    )
+    p.add_argument("--out", default="outputs/power")
+    p.set_defaults(func=cmd_power)
     return parser
 
 
