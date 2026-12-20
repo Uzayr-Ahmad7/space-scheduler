@@ -37,7 +37,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from orbsched import power, thermal
-from orbsched.scheduler import PAUSED, RUNNING, SimState
+from orbsched.scheduler import PAUSED, RUNNING, SimState, next_route_steps
 
 try:
     from ortools.sat.python import cp_model
@@ -101,13 +101,7 @@ class CpSatPolicy:
     # --- Forecasts, computed once per run -------------------------------------------------
 
     def _prepare(self, sim: SimState) -> None:
-        routed = sim.routed
-        n, t = routed.shape
-        # next_route[s, k]: first step >= k with a route, or t if none.
-        nxt = np.full((n, t + 1), t, dtype=np.int32)
-        for k in range(t - 1, -1, -1):
-            nxt[:, k] = np.where(routed[:, k], k, nxt[:, k + 1])
-        self._next_route = nxt
+        self._next_route = next_route_steps(sim.routed)
         if self.thermal_system is not None:
             self._environment = thermal.environment_heat_w(sim.track, self.thermal_system)
 
