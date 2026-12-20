@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from orbsched import links, plot_links, plot_power, plotting, power
+from orbsched import links, plot_links, plot_power, plotting, power, thermal
 from orbsched.constellation import Constellation, load_celestrak, load_omm_csv, walker_delta
 from orbsched.eclipse import eclipse_summary
 from orbsched.propagate import OrbitTrack, propagate, stale_satellites
@@ -226,8 +226,22 @@ def _power_system(args: argparse.Namespace) -> power.PowerSystem:
         raise SystemExit(f"Invalid power system: {exc}") from exc
 
 
+def _thermal_system(args: argparse.Namespace) -> thermal.ThermalSystem | None:
+    if args.no_thermal:
+        return None
+    try:
+        return thermal.ThermalSystem(
+            radiator_area_m2=args.radiator_area,
+            emissivity=args.emissivity,
+            max_temp_c=args.max_temp,
+        )
+    except ValueError as exc:
+        raise SystemExit(f"Invalid thermal system: {exc}") from exc
+
+
 def cmd_power(args: argparse.Namespace) -> int:
     system = _power_system(args)
+    heat = _thermal_system(args)
     if args.compute_load < 0:
         raise SystemExit("--compute-load must not be negative")
     track = _load_and_propagate(args)
@@ -235,18 +249,28 @@ def cmd_power(args: argparse.Namespace) -> int:
     out.mkdir(parents=True, exist_ok=True)
 
     t0 = time.perf_counter()
-    result = power.simulate(track, system, args.compute_load)
-    summary = power.power_summary(track, system, result)
+    temps = None
+    if heat is None:
+        result = power.simulate(track, system, args.compute_load)
+        summary = power.power_summary(track, system, result)
+    else:
+        try:
+            result, temps = thermal.simulate(track, system, heat, args.compute_load)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        summary = thermal.resource_summary(track, system, heat, result, temps)
     summary.to_csv(out / "power_summary.csv", index=False, float_format="%.4f")
-    print(f"Simulated power for {len(summary)} satellites in {time.perf_counter() - t0:.1f} s")
+    what = "power" if heat is None else "power and heat"
+    print(f"Simulated {what} for {len(summary)} satellites in {time.perf_counter() - t0:.1f} s")
     if args.save_timeseries:
-        np.savez_compressed(
-            out / "power.npz",
-            state_of_charge=result.state_of_charge.astype(np.float32),
-            generated_w=result.generated_w.astype(np.float32),
-            compute_w=result.compute_w.astype(np.float32),
-            step_s=track.step_s,
-        )
+        arrays = {
+            "state_of_charge": result.state_of_charge.astype(np.float32),
+            "generated_w": result.generated_w.astype(np.float32),
+            "compute_w": result.compute_w.astype(np.float32),
+        }
+        if temps is not None:
+            arrays["temperature_c"] = temps.temperature_c.astype(np.float32)
+        np.savez_compressed(out / "power.npz", step_s=track.step_s, **arrays)
 
     ok = summary[summary.valid_fraction == 1.0]
     if ok.empty:
@@ -257,6 +281,12 @@ def cmd_power(args: argparse.Namespace) -> int:
         f"battery {system.battery_capacity_wh / 1000:.1f} kWh, floor "
         f"{100 * system.min_state_of_charge:.0f}%; bus load {system.base_load_w / 1000:.1f} kW"
     )
+    if heat is not None:
+        print(
+            f"Radiator: {heat.radiator_area_m2:g} m^2, rejects "
+            f"{heat.max_rejection_w / 1000:.1f} kW at its {heat.max_temp_c:g} C limit; "
+            f"hottest satellite reached {ok.max_temp_c.max():.1f} C"
+        )
     q = ok.sustainable_compute_w.quantile([0.05, 0.5, 0.95]) / 1000
     print(
         f"Sustainable compute per satellite: median {q[0.5]:.2f} kW "
@@ -279,7 +309,15 @@ def cmd_power(args: argparse.Namespace) -> int:
         print(f"Warning: {short} satellites could not power their bus load at some point")
 
     sample = int(ok.eclipse_fraction.idxmax())
-    plot_power.plot_power_timeline(track, result, system, sample, out / "power_timeline.png")
+    plot_power.plot_power_timeline(
+        track,
+        result,
+        system,
+        sample,
+        out / "power_timeline.png",
+        thermal_result=temps,
+        thermal_system=heat,
+    )
     plot_power.plot_compute_vs_beta(track, summary, system, out / "compute_vs_beta.png")
     print(f"Wrote results to {out}/")
     return 0
@@ -349,7 +387,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default="outputs/links")
     p.set_defaults(func=cmd_links)
 
-    p = sub.add_parser("power", help="solar power, battery charge and sustainable compute")
+    p = sub.add_parser(
+        "power", help="solar power, battery, radiator heat and the compute they sustain"
+    )
     _add_constellation_args(p)
     d = power.PowerSystem()
     p.add_argument("--array-area", type=float, default=d.array_area_m2, help="solar array, m^2")
@@ -372,6 +412,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--compute-load", type=float, default=5000.0, help="compute power asked for, in W"
     )
+    t = thermal.ThermalSystem()
+    p.add_argument("--radiator-area", type=float, default=t.radiator_area_m2, help="radiator, m^2")
+    p.add_argument("--emissivity", type=float, default=t.emissivity, help="radiator surface")
+    p.add_argument(
+        "--max-temp", type=float, default=t.max_temp_c, help="radiator temperature limit, C"
+    )
+    p.add_argument("--no-thermal", action="store_true", help="power limit only, no heat model")
     p.add_argument(
         "--save-timeseries", action="store_true", help="also write per-step arrays to power.npz"
     )

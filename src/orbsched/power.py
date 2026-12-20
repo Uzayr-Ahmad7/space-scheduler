@@ -156,17 +156,66 @@ def solar_power_w(track: OrbitTrack, system: PowerSystem) -> np.ndarray:
     return np.where(track.valid & track.sunlit, system.peak_array_w * factor, 0.0)
 
 
+def _bus_step(energy, g, b, w, system: PowerSystem, step_h: float):
+    """One time step of the bus for all satellites: returns compute served, charge,
+    discharge and shunt power (W) and the battery energy (Wh) after the step."""
+    cap = system.battery_capacity_wh
+    e_min = system.min_state_of_charge * cap
+    eta_c, eta_d = system.charge_efficiency, system.discharge_efficiency
+    # The bus is served first: from the array, then from the battery, which it may
+    # drain below the floor (down to empty) rather than let the satellite brown out.
+    bus_from_battery = np.minimum(
+        np.minimum(np.maximum(b - g, 0.0), system.discharge_limit_w), energy * eta_d / step_h
+    )
+    energy_after_bus = energy - bus_from_battery * step_h / eta_d
+    # Compute comes next: from what the array has left, then from the battery,
+    # but only down to the floor.
+    left = np.maximum(g - b, 0.0)
+    from_array = np.minimum(w, left)
+    compute_from_battery = np.minimum(
+        np.minimum(w - from_array, system.discharge_limit_w - bus_from_battery),
+        np.maximum(energy_after_bus - e_min, 0.0) * eta_d / step_h,
+    )
+    # Surplus charges the battery up to its rate limit and the room left.
+    surplus = left - from_array
+    room_w = np.maximum(cap - energy, 0.0) / (eta_c * step_h)
+    charge = np.minimum(np.minimum(surplus, system.charge_limit_w), room_w)
+    discharge = bus_from_battery + compute_from_battery
+    new_energy = np.clip(energy + (charge * eta_c - discharge / eta_d) * step_h, 0.0, cap)
+    return from_array + compute_from_battery, charge, discharge, surplus - charge, new_energy
+
+
+def bus_heat_w(system: PowerSystem, base_served, compute, charge, discharge):
+    """Heat dissipated inside the satellite: every watt the loads use, plus battery losses.
+
+    Shunted power is left out: shunt regulators usually short array strings, so
+    that heat stays on the array, outside the body.
+    """
+    return (
+        base_served
+        + compute
+        + charge * (1.0 - system.charge_efficiency)
+        + discharge * (1.0 / system.discharge_efficiency - 1.0)
+    )
+
+
 def simulate_bus(
     generated_w: np.ndarray,
     compute_demand_w: np.ndarray,
     valid: np.ndarray,
     step_h: float,
     system: PowerSystem,
+    heat_limit=None,
 ) -> PowerResult:
     """Step the energy balance through time for N satellites at once.
 
     Arrays are (N, T). Where ``valid`` is False nothing flows and the battery
     holds its charge. Power is assumed constant over each step.
+
+    ``heat_limit``, if given, caps the heat the satellite may dissipate at each
+    step: an object with ``max_heat_w(k)`` returning (N,) watts before step
+    ``k`` and ``advance(k, heat_w)`` called with the heat dissipated (see
+    :mod:`orbsched.thermal`). Compute is throttled to stay within it.
     """
     generated_w = np.asarray(generated_w, dtype=float)
     n, t = generated_w.shape
@@ -178,10 +227,7 @@ def simulate_bus(
         raise ValueError("step_h must be positive")
 
     cap = system.battery_capacity_wh
-    e_min = system.min_state_of_charge * cap
-    eta_c, eta_d = system.charge_efficiency, system.discharge_efficiency
     energy = np.full(n, system.initial_state_of_charge * cap)
-
     base = np.where(valid, system.base_load_w, 0.0)
     gen = np.where(valid, generated_w, 0.0)
     want = np.where(valid, demand, 0.0)
@@ -189,36 +235,24 @@ def simulate_bus(
     battery = np.zeros((n, t))
     shunt = np.zeros((n, t))
     soc = np.zeros((n, t))
+    zero = np.zeros(n)
 
     for k in range(t):
         g, b, w = gen[:, k], base[:, k], want[:, k]
-        # The bus is served first: from the array, then from the battery, which it may
-        # drain below the floor (down to empty) rather than let the satellite brown out.
-        bus_from_battery = np.minimum.reduce(
-            [np.maximum(b - g, 0.0), np.full(n, system.discharge_limit_w), energy * eta_d / step_h]
-        )
-        energy_after_bus = energy - bus_from_battery * step_h / eta_d
-        # Compute comes next: from what the array has left, then from the battery,
-        # but only down to the floor.
-        left = np.maximum(g - b, 0.0)
-        from_array = np.minimum(w, left)
-        compute_from_battery = np.minimum.reduce(
-            [
-                w - from_array,
-                system.discharge_limit_w - bus_from_battery,
-                np.maximum(energy_after_bus - e_min, 0.0) * eta_d / step_h,
-            ]
-        )
-        compute[:, k] = from_array + compute_from_battery
-        # Surplus charges the battery up to its rate limit and the room left.
-        surplus = left - from_array
-        room_w = np.maximum(cap - energy, 0.0) / (eta_c * step_h)
-        charge = np.minimum.reduce([surplus, np.full(n, system.charge_limit_w), room_w])
-        shunt[:, k] = surplus - charge
-        discharge = bus_from_battery + compute_from_battery
-        battery[:, k] = charge - discharge
-        energy = np.clip(energy + (charge * eta_c - discharge / eta_d) * step_h, 0.0, cap)
+        if heat_limit is not None:
+            # Heat with no compute, then allow compute up to the cap. A watt of compute
+            # adds at most 1 / eta_d watts of heat (when it comes from the battery), so
+            # scaling the headroom by eta_d never overshoots.
+            c0, ch0, dis0, sh0, _ = _bus_step(energy, g, b, zero, system, step_h)
+            base0 = g + dis0 - ch0 - sh0 - c0
+            heat0 = bus_heat_w(system, base0, c0, ch0, dis0)
+            headroom = np.maximum(heat_limit.max_heat_w(k) - heat0, 0.0)
+            w = np.minimum(w, headroom * system.discharge_efficiency)
+        c, ch, dis, sh, energy = _bus_step(energy, g, b, w, system, step_h)
+        compute[:, k], shunt[:, k], battery[:, k] = c, sh, ch - dis
         soc[:, k] = energy / cap if cap > 0 else 0.0
+        if heat_limit is not None:
+            heat_limit.advance(k, bus_heat_w(system, g + dis - ch - sh - c, c, ch, dis))
 
     # Base load the bus couldn't serve: a sizing failure, reported rather than hidden.
     base_served = gen + np.maximum(-battery, 0.0) - compute - np.maximum(battery, 0.0) - shunt

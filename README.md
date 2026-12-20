@@ -5,12 +5,11 @@ constellation, respecting power, thermal and communication-link constraints.
 It answers the question every orbital data center has to solve: which
 satellite runs which job, and when?
 
-**Status: milestones 1 and 2 of 6 (orbits, links) done; milestone 3
-(resources) has its power model.** The simulator propagates a real or
-synthetic constellation with SGP4, works out when each satellite is in
-sunlight, finds every ground-station pass, builds the inter-satellite laser
-network over time, and steps each satellite's solar array and battery to find
-the compute its power system can sustain.
+**Status: milestones 1-3 of 6 (orbits, links, resources) done.** The
+simulator propagates a real or synthetic constellation with SGP4, works out
+when each satellite is in sunlight, finds every ground-station pass, builds
+the inter-satellite laser network over time, and steps each satellite's solar
+array, battery and radiator to find the compute it can sustain.
 
 ![Constellation snapshot](docs/img/sunlit_snapshot.png)
 
@@ -37,7 +36,7 @@ orbsched links --source celestrak                     # 10 built-in ground stati
 orbsched links --source walker --stations satnogs     # SatNOGS volunteer stations
 orbsched links --source walker --stations my_sites.csv --min-elevation 10
 
-# Power: solar array, battery and the compute it can sustain
+# Resources: solar array, battery, radiator and the compute they sustain
 orbsched power --source celestrak --compute-load 5000
 
 pytest  # unit, Hypothesis property and physics tests
@@ -60,14 +59,16 @@ high-latitude stations never see a 53° shell above a 25° mask, which is why
 real polar ground stations serve polar orbits.*
 
 `orbsched power` writes `power_summary.csv` (per satellite: generation,
-sustainable compute and the limit that binds, compute delivered, lowest
-battery charge, energy shunted) and two figures to `outputs/power/`.
+power and thermal limits on compute and which binds, compute delivered,
+lowest battery charge, radiator temperatures) and two figures to
+`outputs/power/`.
 
-![Sustainable compute vs beta angle](docs/img/compute_vs_beta.png)
+![Power and thermal limits vs beta angle](docs/img/compute_limits_vs_beta.png)
 
 *How much compute an illustrative 10 kW satellite can run, orbit after orbit,
-against its beta angle. Each simulated satellite lands on the closed-form
-energy-balance curve.*
+against its beta angle. Power (blue) lands on the closed-form energy-balance
+curve and rises as eclipses shorten; the radiator (orange) caps every
+satellite near 4.8 kW. Above |beta| ≈ 33°, heat, not power, is the limit.*
 
 `orbsched orbits` writes `eclipse_summary.csv` (one row per satellite: time in
 eclipse, number and length of eclipses, beta angle) and three figures to
@@ -98,6 +99,8 @@ tested against an independent source:
 | Power bus | Energy balances at every step and the battery holds exactly what went in minus losses, for random generation and demand (Hypothesis); compute never draws the battery below its floor |
 | Sustainable compute | Hand-derived energy, battery and charge-rate limits; a day's simulation serves 97% of the limit in full and curtails 110% |
 | Solar input | cos(beta) loss for a single-axis array; Sun distance factor 1.034 in January and 0.967 in July |
+| Radiator node | Settles at the radiative equilibrium for random loads (Hypothesis); heat stored equals heat in minus out over a day; never exceeds its limit |
+| Earth view factor | Numerical integration over the radiator's hemisphere, at four altitudes |
 
 ![Eclipse fraction vs beta angle](docs/img/eclipse_vs_beta.png)
 
@@ -138,23 +141,28 @@ acceptable at this stage:
   to the ground, against 85-88% of the whole fleet.
 - **Latency is one-way light time** along the route, with no switching,
   queuing or ground-to-internet leg.
-- **The power system is illustrative.** A 10 kW array, 15 kWh battery held
-  above 70% charge for cycle life, and a 2 kW bus. Not any real spacecraft.
-  No thermal limit yet, no array degradation, no penumbra.
+- **The power and thermal systems are illustrative.** A 10 kW array, 15 kWh
+  battery held above 70% charge for cycle life, a 2 kW bus and a 16 m²
+  radiator limited to 45 °C. Not any real spacecraft. No array or coating
+  degradation, no penumbra.
+- **Heat is one node.** Radiator and electronics share one temperature, with
+  average Earth infrared and albedo and no direct sunlight on the radiator.
+  No cold case or heaters.
 - **The built-in stations are Earth-observation and science sites**, not
   Starlink gateways, and SatNOGS stations are amateur receivers. Both give
   realistic geography; neither could actually talk to Starlink.
 
 See [docs/milestone-1-orbits.md](docs/milestone-1-orbits.md),
-[docs/milestone-2-links.md](docs/milestone-2-links.md) and
-[docs/milestone-3-power.md](docs/milestone-3-power.md) for the physics behind
-all of this.
+[docs/milestone-2-links.md](docs/milestone-2-links.md),
+[docs/milestone-3-power.md](docs/milestone-3-power.md) and
+[docs/milestone-3-thermal.md](docs/milestone-3-thermal.md) for the physics
+behind all of this.
 
 ## Roadmap
 
 1. ~~**Orbits.** Load TLEs/OMM, propagate 24 h, sunlight and eclipse, ground tracks.~~
 2. ~~**Links.** Ground-station contact windows and inter-satellite line of sight, as a time-varying network graph.~~
-3. **Resources.** ~~Battery, solar input, available compute over time;~~ a simple thermal cap.
+3. ~~**Resources.** Battery, solar input and a simple thermal cap; available compute over time.~~
 4. **Scheduler v1.** Greedy baseline, then OR-Tools CP-SAT; compare throughput, energy and dropped jobs.
 5. **Dashboard.** 3D globe with satellites coloured by load, plus a job timeline.
 6. **Polish and publish.** Results write-up and demo video.
@@ -171,8 +179,9 @@ src/orbsched/
   links.py          Ground passes, laser links, network snapshots, routes to ground
   plotting.py       Ground tracks, sunlit snapshot, eclipse vs. beta
   power.py          Solar generation, battery and bus, sustainable compute
+  thermal.py        Radiator heat balance, Earth infrared and albedo, hot-case limit
   plot_links.py     Link network map, network health over time
-  plot_power.py     Power and battery timeline, compute vs. beta
+  plot_power.py     Power, battery and radiator timeline; compute limits vs. beta
   cli.py            `orbsched orbits`, `orbsched links`, `orbsched power`
 tests/              pytest + Hypothesis
 ```
